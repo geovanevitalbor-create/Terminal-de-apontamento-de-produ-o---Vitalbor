@@ -6,7 +6,7 @@
 (function (raiz) {
   'use strict';
   const MIN = 60000, HORA = 3600000, DIA = 86400000;
-  const TABELAS = ['producoes_ativas', 'apontamentos_hora', 'historico_caixas', 'historico_turnos', 'pausas_jantar', 'manutencoes_maquina', 'manutencoes_maquina_notas', 'chamados'];
+  const TABELAS = ['producoes_ativas', 'apontamentos_hora', 'historico_caixas', 'historico_turnos', 'pausas_jantar', 'manutencoes_maquina', 'manutencoes_maquina_notas', 'chamados', 'parametros'];
   /* minutos contados a partir da meia-noite do dia da produção; o Turno C passa de 1440 */
   const TURNOS = [
     { id: 1, letra: 'A', nome: 'Turno A', horario: '06:00 às 14:51', entra: 360, sai: 891, almoco: [740, 800], cafe: [540, 555], carga: '38h00', refeicao: 'almoço', planilha: '1° Turno - 06:00 às 12:15' },
@@ -33,7 +33,7 @@
   /* 'antes', 'resto' e 'ult_caixa' resumem o que já saiu do estado (ver enxuga): peças boas por ordem, o que ficou fora de caixa e o número da última caixa.
      'formato' muda só quando uma versão nova do app guarda o estado de um jeito que a antiga não entende */
   const FORMATO = 1;
-  const vazio = maquina => ({ maquina, formato: FORMATO, situacao_manual: null, feitos: {}, antes: {}, resto: {}, ult_caixa: 0, producoes_ativas: [], apontamentos_hora: [], historico_caixas: [], historico_turnos: [], pausas_jantar: [], manutencoes_maquina: [], manutencoes_maquina_notas: [], chamados: [], pesos: [], livro: [] });
+  const vazio = maquina => ({ maquina, formato: FORMATO, situacao_manual: null, feitos: {}, antes: {}, resto: {}, ult_caixa: 0, producoes_ativas: [], apontamentos_hora: [], historico_caixas: [], historico_turnos: [], pausas_jantar: [], manutencoes_maquina: [], manutencoes_maquina_notas: [], chamados: [], parametros: [], pesos: [], livro: [] });
   const rodando = e => e.producoes_ativas.find(s => s.situacao === 'rodando') || null;
   const pausadas = e => e.producoes_ativas.filter(s => s.situacao === 'pausada');
   const sessao = (e, id) => e.producoes_ativas.find(s => s.id === id) || null;
@@ -291,6 +291,8 @@
     const ult = e.historico_turnos.reduce((u, h) => (!u || ms(h.finalizado_em) >= ms(u.finalizado_em) ? h : u), null); e.historico_turnos = e.historico_turnos.filter(h => h === ult || !velho(h.finalizado_em));
     e.pausas_jantar = e.pausas_jantar.filter(p => !velho(p.finalizado_em)); e.manutencoes_maquina = e.manutencoes_maquina.filter(m => !velho(m.finalizado_em));
     e.manutencoes_maquina_notas = e.manutencoes_maquina_notas.filter(n => e.manutencoes_maquina.some(m => m.id === n.manutencao_id)); e.chamados = e.chamados.filter(c => c.status === 'pendente' || !(ms(c.resolvido_em) < t - 8 * DIA));
+    /* das coletas de parâmetros ficam as de hoje e a última de cada ferramenta, que serve de comparação na próxima */
+    const ja = new Set(); e.parametros = (e.parametros || []).slice().sort((a, b) => ms(b.coletado_em) - ms(a.coletado_em)).filter(p => { const k = p.ferramenta + '|' + p.material, nova = !ja.has(k); ja.add(k); return nova || !velho(p.coletado_em); }).slice(0, 40).reverse();
     const u = e.livro.map(x => x.tipo).lastIndexOf('pesou'); e.livro = e.livro.filter((x, i) => i >= u || x.t >= corte);
     /* dos pesos ficam os novos e, de cada peça, o último que valeu e o último que a balança disse */
     const fica = new Set(); e.pesos.forEach((p, i) => { if (p.t >= corte) fica.add(i); }); const vistos = {}; for (let i = e.pesos.length - 1; i >= 0; i--) { const p = e.pesos[i], k = p.peca + '|' + p.material, v = (vistos[k] = vistos[k] || {}); if (!v.ult) { v.ult = 1; fica.add(i); } if (p.vale && !v.vale) { v.vale = 1; fica.add(i); } } e.pesos = e.pesos.filter((_, i) => fica.has(i));
@@ -301,22 +303,66 @@
   const situacao = e => e.situacao_manual || (!rodando(e) && pausadas(e).length ? 'pausa_jantar' : null);
 
   /* ---------- linha da planilha "Controle de produção" ---------- */
-  const COLUNAS = ['Carimbo de data/hora', 'Data', 'CÓDIGO DO PRODUTO', 'Material', 'Quantidade de Peças', 'Refugo', 'Operador', 'Motivo Refugo', 'Nº de Injetadas', 'Ordem de Produção', 'Nº de cavidades', 'Turno', 'Maquina', 'Nº do lote M.P', 'Peso da Matéria Prima utilizada', 'Peso da Sobra de Matéria Prima', 'OCORREU TROCA DE FERRAMENTA?', 'Houve Parada de Máquina?', 'Início Parada', 'Máquina voltou', 'Motivo parada', 'Você fez Hora Extra?', 'Refugo Arame', 'Nº do lote Arame', 'Liberação 1 - Início de Turno', 'Liberação 2 - Fim de Turno', 'Horas na máquina', 'Tempo em manutenção', 'ID do apontamento'];
+  const COLUNAS = ['Carimbo de data/hora', 'Data', 'CÓDIGO DO PRODUTO', 'Material', 'Quantidade de Peças', 'Refugo', 'Operador', 'Motivo Refugo', 'Nº de Injetadas', 'Ordem de Produção', 'Nº de cavidades', 'Turno', 'Maquina', 'Nº do lote M.P', 'Peso da Matéria Prima utilizada', 'Peso da Sobra de Matéria Prima', 'OCORREU TROCA DE FERRAMENTA?', 'Houve Parada de Máquina?', 'Início Parada', 'Máquina voltou', 'Motivo parada', 'Você fez Hora Extra?', 'Refugo Arame', 'Nº do lote Arame', 'Liberação 1 - Início de Turno', 'Liberação 2 - Fim de Turno', 'Horas na máquina', 'Tempo em manutenção', 'ID do apontamento', 'Desempenho', '% de refugo'];
   const LIBERACAO = { ok: 'Realizada - defeito Não encontrado', defeito: 'Realizada - Defeito Encontrado' };
   const p2 = n => String(n).padStart(2, '0');
   const hm = t => { const d = new Date(t); return p2(d.getHours()) + ':' + p2(d.getMinutes()); };
   const dma = t => { const d = new Date(t); return `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()}`; };
   const horas = m => { const n = Math.round(m / MIN); return `${Math.floor(n / 60)}:${p2(n % 60)}`; };
   const fmtKg = n => String(arred(n, 1)).replace('.', ',') + ' kg';
+  /* desempenho e refugo de um turno encerrado, como fração. É a mesma conta da tela: injetadas sobre a meta do tempo que valeu */
+  const desempenho = h => { const m = (h.meta_hora || 0) * (h.duracao_ms || 0) / HORA; return m > 0 ? h.injetadas / m : null; }, refugoDe = h => (h.qtd_pecas > 0 ? (h.refugo || 0) / h.qtd_pecas : null);
   /* na planilha de vocês, "utilizada" é o que entrou na máquina, com a sobra na coluna ao lado: a linha segue esse costume */
   function linhaPlanilha(h) {
     const fim = ms(h.finalizado_em), t = turnoPorId(h.turno_id), num = n => String(n == null ? '' : n).replace('.', ','), parou = h.motivo_parada && h.motivo_parada !== 'Não houve parada';
     return [`${dma(fim)} ${hm(fim)}:${p2(new Date(fim).getSeconds())}`, dma(diaProducao(fim)), h.peca, h.material, h.qtd_pecas, h.refugo, h.operador, h.refugo > 0 ? (h.motivo_refugo_detalhe || h.motivo_refugo) : 'Sem Refugo', h.injetadas, h.op, h.cavidades, t ? t.planilha : h.turno, h.maquina, h.lote_mp, num(arred((h.peso_mp || 0) + (h.peso_sobra_mp || 0), 2)), num(h.peso_sobra_mp), h.motivo_parada === 'Troca de molde' ? 'Sim' : 'Não',
-      parou || h.parada_inicio ? 'Sim' : 'Não', h.parada_inicio ? hm(ms(h.parada_inicio)) : '', h.parada_fim ? hm(ms(h.parada_fim)) : '', parou ? (h.parada_detalhe || h.motivo_parada) : (h.parada_inicio ? 'Manutenção' : ''), h.hora_extra === 'sim' ? (h.hora_extra_detalhe || 'Sim') : 'Não', h.refugo_arame || 0, h.lote_arame, LIBERACAO[h.liberacao1] || '', LIBERACAO[h.liberacao2] || '', horas(h.maquina_ms == null ? h.duracao_ms : h.maquina_ms), horas(h.manutencao_ms || 0), h.id];
+      parou || h.parada_inicio ? 'Sim' : 'Não', h.parada_inicio ? hm(ms(h.parada_inicio)) : '', h.parada_fim ? hm(ms(h.parada_fim)) : '', parou ? (h.parada_detalhe || h.motivo_parada) : (h.parada_inicio ? 'Manutenção' : ''), h.hora_extra === 'sim' ? (h.hora_extra_detalhe || 'Sim') : 'Não', h.refugo_arame || 0, h.lote_arame, LIBERACAO[h.liberacao1] || '', LIBERACAO[h.liberacao2] || '', horas(h.maquina_ms == null ? h.duracao_ms : h.maquina_ms), horas(h.manutencao_ms || 0), h.id, desempenho(h) == null ? '' : Math.round(desempenho(h) * 100) + '%', refugoDe(h) == null ? '' : num(arred(refugoDe(h) * 100, 1)) + '%'];
   }
 
-  const R = { MIN, HORA, DIA, FORMATO, TABELAS, TURNOS, turnoPorId, vazio, aplicar, rodando, pausadas, sessao, situacao, tempoUtil, somaTrechos, cronometro, tempoConserto, contaDesde, totais, kgTrecho, kgUsado, borrachaAgora, doProduto, pesosDe, pesoEm, caixaAberta, proximaCaixa, feitasPorOrdem, enxuga, jaFez, casas, relogioHora, tetoBorracha, sobraPelaConta, sobraNaMaquina, fimDoTurno, corta, diaDoTurno, diaDaMaquina, foraDoHorario, semIntervalos, consertos, COLUNAS, linhaPlanilha, iso, ms, arred, meiaNoite, diaProducao, hm, dma, horas, fmtKg, nomes: Object.keys(FN) };
+  const R = { MIN, HORA, DIA, FORMATO, TABELAS, TURNOS, turnoPorId, vazio, aplicar, rodando, pausadas, sessao, situacao, tempoUtil, somaTrechos, cronometro, tempoConserto, contaDesde, totais, kgTrecho, kgUsado, borrachaAgora, doProduto, pesosDe, pesoEm, caixaAberta, proximaCaixa, feitasPorOrdem, enxuga, jaFez, casas, relogioHora, tetoBorracha, sobraPelaConta, sobraNaMaquina, fimDoTurno, corta, diaDoTurno, diaDaMaquina, foraDoHorario, semIntervalos, consertos, COLUNAS, linhaPlanilha, desempenho, refugoDe, iso, ms, arred, meiaNoite, diaProducao, hm, dma, horas, fmtKg, nomes: Object.keys(FN) };
   if (typeof module !== 'undefined' && module.exports) module.exports = R; else raiz.Regras = R;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* ===================== parametros.js ===================== */
+/* Coleta de parâmetros da injetora: os mesmos campos, na mesma ordem e com os mesmos títulos da planilha "Controle de parâmetros (respostas)".
+   As faixas não barram ninguém: servem para perguntar "está certo?" quando o número parece erro de digitação. Saíram das coletas que já existem. */
+(function (raiz) {
+  'use strict';
+  const SN = ['SIM', 'NÃO'];
+  /* k: nome curto; n: número da pergunta; col: título na planilha; f: faixa comum; dec: casas depois da vírgula; op: escolha em vez de número */
+  const CAMPOS = [
+    { k: 'vel_inj', n: 3, t: 'Velocidade de injeção', col: '3. Velocidade de injeção?', f: [4, 130], dec: 2 },
+    { k: 'pres_inj', n: 4, t: 'Pressão de injeção', col: '4. Pressão de injeção?', f: [50, 250], dec: 1 },
+    { k: 'pres_rec', n: 5, t: 'Pressão de recalque', col: '5. Pressão de recalque?', f: [20, 250], dec: 1 },
+    { k: 'tempo_rec', n: 6, t: 'Tempo de recalque', col: '6. Tempo de recalque?', f: [1, 30], dec: 1, un: 's' },
+    { k: 'vulc', n: 7, t: 'Tempo de vulcanização', col: '7. Tempo de Vulcanização?', f: [25, 200], un: 's' },
+    { k: 'dosagem', n: 8, t: 'Dosagem', col: '8. Dosagem?', f: [5, 230], dec: 1 },
+    { k: 'vel_dos', n: 9, t: 'Velocidade de dosagem', col: '9. Velocidade de Dosagem?', f: [40, 150], dec: 1 },
+    { k: 'ctrl_dos', n: 10, t: 'Controle de dosagem', col: '10. Controle de Dosagem?', op: SN },
+    { k: 'tempo_dos', n: 11, t: 'Tempo de controle de dosagem', col: '11. Tempo de controle de dosagem:', f: [0, 120], dec: 2, un: 's' },
+    { k: 'temp_sup', n: 12, t: 'Temperatura da placa superior', col: '12. Temperatura da placa superior:', f: [140, 230], un: '°C' },
+    { k: 'temp_inf', n: 13, t: 'Temperatura da placa inferior', col: '13. Temperatura da placa inferior:', f: [140, 230], un: '°C' },
+    { k: 'cunhagem', n: 14, t: 'Cunhagem', col: '14. Cunhagem?', op: SN },
+    { k: 'ventila', n: 15, t: 'Ventilação / degasagem', col: '15. Ventilação / Degasagem?', f: [0, 6] },
+    { k: 'comuta', n: 16, t: 'Comutação', col: '16. Comutação?', f: [1, 30], dec: 1 },
+    { k: 'tempo_inj', n: 17, t: 'Tempo de injeção', col: '17. Tempo de injeção:', f: [0.5, 60], dec: 2, un: 's' },
+    { k: 'ciclo', n: 18, t: 'Tempo de ciclo da máquina', col: '18. Tempo de ciclo de Maquina :', f: [40, 250], dec: 2, un: 's' },
+    { k: 'peso', n: null, t: 'Peso da peça total', col: 'Peso da peça total:', f: [20, 1000], dec: 1, un: 'g' }
+  ];
+  const FOTO = 'Foto de liberação de peças', LIBERADO = ['Liberado', 'Liberado Condicional', 'Não Liberado'], PLACAS = ['1 Placa', '2 Placas'], SEM_DEFEITO = 'Sem defeito';
+  const PERIODO = { 1: 'DIA', 2: 'TARDE', 3: 'NOITE' }, molde = protecao => (protecao === '2 Placas' ? '03' : '02');
+  const nBr = v => String(v).replace('.', ',');
+
+  /* devolve a dúvida, ou nada quando o número é comum. 'v' são os valores já coletados; 'antes', os da última coleta da mesma ferramenta */
+  function duvida(c, n, v, antes) {
+    if (c.op) return ''; const [a, b] = c.f;
+    if (n < a || n > b) return `${nBr(n)} é fora do comum aqui. O normal fica entre ${nBr(a)} e ${nBr(b)}.`;
+    if (c.k === 'ciclo' && v && v.vulc != null && n < v.vulc) return `O ciclo ficou menor que a vulcanização, que é ${nBr(v.vulc)} s.`;
+    const u = antes && antes[c.k]; if (typeof u === 'number' && u > 0 && n > 0 && Math.abs(n - u) > 2 && (n > u * 2 || n < u / 2)) return `Na última coleta era ${nBr(u)}. Mudou tanto assim?`;
+    return '';
+  }
+  const P = { CAMPOS, FOTO, LIBERADO, PLACAS, SEM_DEFEITO, PERIODO, molde, duvida, nBr };
+  if (typeof module !== 'undefined' && module.exports) module.exports = P; else raiz.Parametros = P;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* ===================== abas.js ===================== */
@@ -325,9 +371,9 @@
    coluna, uma regra ou uma tela é só subir o app de novo no GitHub, sem mexer no script. */
 (function (raiz) {
   'use strict';
-  const R = raiz.Regras || require('./regras.js'), DIA = 86400000;
+  const R = raiz.Regras || require('./regras.js'), P = raiz.Parametros || require('./parametros.js'), DIA = 86400000;
   /* sobe quando entra aba ou coluna nova: o app pede para o script criar o que falta */
-  const ESQUEMA = 1;
+  const ESQUEMA = 2;
 
   /* ---------- datas e horas do jeito que a planilha guarda: dias desde 30/12/1899, na hora do relógio daqui ---------- */
   const serie = t => { if (t == null) return ''; const d = new Date(R.ms(t)); return (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()) / DIA) + 25569; };
@@ -337,13 +383,16 @@
   const num = v => (/^[1-9]\d{0,14}$/.test(String(v)) ? Number(v) : v == null ? '' : String(v)), pct = a => { const m = (a.meta_hora || 0) * a.duracao_ms / R.HORA; return m > 0 ? a.injetadas / m : ''; };
 
   /* tipo de cada coluna: t texto, x texto que nunca vira número, n número, k quilos, d dia, h hora, dh dia e hora, du duração, p porcentagem */
-  const FORMATO = { t: '', x: '@', n: '#,##0', k: '0.##', d: 'dd/mm/yyyy', h: 'hh:mm', dh: 'dd/mm/yyyy hh:mm:ss', du: '[h]:mm', p: '0%' };
+  const FORMATO = { t: '', x: '@', n: '#,##0', k: '0.0#', d: 'dd/mm/yyyy', h: 'hh:mm', dh: 'dd/mm/yyyy hh:mm:ss', du: '[h]:mm', p: '0%', p1: '0.0%' };
+  /* cor de fundo pelo número: a primeira faixa em que ele cabe. As mesmas faixas das telas */
+  const VERDE = '#BFEBD2', AMARELO = '#FFE7A3', VERMELHO = '#FFC4C7';
   const ID = ['ID', 'x', 90];
 
   const ABAS = {
     controle: {
-      nome: 'Controle de produção', chave: 'ID do apontamento', col: R.COLUNAS.map((c, i) => [c, { 0: 'dh', 1: 'd', 4: 'n', 5: 'n', 8: 'n', 10: 'n', 14: 'k', 15: 'k', 18: 'h', 19: 'h', 22: 'n', 26: 'du', 27: 'du', 28: 'x' }[i] || 't', { 0: 150, 2: 150, 6: 160, 7: 150, 11: 210, 12: 150, 20: 170, 21: 130, 24: 210, 25: 210 }[i] || 110]),
-      linha: h => { const l = R.linhaPlanilha(h), f = R.ms(h.finalizado_em); l[0] = serie(f); l[1] = soDia(R.diaProducao(f)); l[9] = num(h.op); l[13] = num(h.lote_mp); l[14] = R.arred((h.peso_mp || 0) + (h.peso_sobra_mp || 0), 2); l[15] = h.peso_sobra_mp == null ? '' : h.peso_sobra_mp; l[18] = h.parada_inicio ? soHora(h.parada_inicio) : ''; l[19] = h.parada_fim ? soHora(h.parada_fim) : ''; l[23] = num(h.lote_arame); l[26] = dura(h.maquina_ms == null ? h.duracao_ms : h.maquina_ms); l[27] = dura(h.manutencao_ms || 0); return l; }
+      nome: 'Controle de produção', chave: 'ID do apontamento', col: R.COLUNAS.map((c, i) => [c, { 0: 'dh', 1: 'd', 4: 'n', 5: 'n', 8: 'n', 10: 'n', 14: 'k', 15: 'k', 18: 'h', 19: 'h', 22: 'n', 26: 'du', 27: 'du', 28: 'x', 29: 'p', 30: 'p1' }[i] || 't', { 0: 150, 2: 150, 6: 160, 7: 150, 11: 210, 12: 150, 20: 170, 21: 130, 24: 210, 25: 210 }[i] || 110]),
+      linha: h => { const l = R.linhaPlanilha(h), f = R.ms(h.finalizado_em); l[0] = serie(f); l[1] = soDia(R.diaProducao(f)); l[9] = num(h.op); l[13] = num(h.lote_mp); l[14] = R.arred((h.peso_mp || 0) + (h.peso_sobra_mp || 0), 2); l[15] = h.peso_sobra_mp == null ? '' : h.peso_sobra_mp; l[18] = h.parada_inicio ? soHora(h.parada_inicio) : ''; l[19] = h.parada_fim ? soHora(h.parada_fim) : ''; l[23] = num(h.lote_arame); l[26] = dura(h.maquina_ms == null ? h.duracao_ms : h.maquina_ms); l[27] = dura(h.manutencao_ms || 0); const d = R.desempenho(h), r = R.refugoDe(h); l[29] = d == null ? '' : R.arred(d, 4); l[30] = r == null ? '' : R.arred(r, 4); return l; },
+      cores: { Desempenho: [[0.945, VERDE], [0.695, AMARELO], [0, VERMELHO]], '% de refugo': [[0.05, VERMELHO], [0.02, AMARELO], [0, VERDE]] }
     },
     hora: {
       nome: 'Hora a hora', chave: 'ID', col: [['Data', 'd', 90], ['Hora', 'h', 60], ['Injetora', 't', 160], ['Turno', 't', 80], ['Operador', 't', 170], ['OP', 't', 70], ['Peça', 't', 130], ['Matéria-prima', 't', 110], ['Cavidades', 'n', 80], ['Injetadas', 'n', 80], ['Peças', 'n', 70], ['Refugo', 'n', 70], ['Peças boas', 'n', 85], ['Motivo ou observação', 't', 200], ['Meta por hora', 'n', 95], ['Minutos valendo', 'n', 110], ['Da meta', 'p', 75], ['Lançado em', 't', 130], ['Conta desde', 'h', 90], ID],
@@ -361,13 +410,20 @@
       nome: 'Chamados', chave: 'ID', col: [['Injetora', 't', 160], ['Motivo', 't', 180], ['Detalhe', 't', 240], ['Operador', 't', 170], ['Turno', 't', 80], ['Aberto', 'dh', 150], ['Resolvido', 'dh', 150], ['Minutos até resolver', 'n', 130], ['Quem resolveu', 't', 160], ['O que foi feito', 't', 240], ID],
       linha: c => [c.maquina, c.motivo, c.detalhe || '', c.operador || '', c.turno || '', serie(c.criado_em), c.resolvido_em ? serie(c.resolvido_em) : '', c.resolvido_em ? Math.round((R.ms(c.resolvido_em) - R.ms(c.criado_em)) / R.MIN) : '', c.responsavel_resolveu || '', c.observacao_responsavel || '', c.id]
     },
+    /* igual à planilha "Controle de parâmetros (respostas)", coluna por coluna. O que é só do terminal entra depois. A foto quem põe é o script, na célula */
+    parametros: {
+      nome: 'Controle de parâmetros', chave: 'ID', foto: P.FOTO,
+      col: [['Carimbo de data/hora', 'dh', 150], ['Selecione o periodo', 't', 90], ['Selecione a maquina:', 't', 160], ['Selecione a Ferramenta', 'x', 170], ['Matéria Prima utilizada?', 'x', 110], ['2. Nº de cavidades ?', 'n', 90]].concat(P.CAMPOS.map(c => [c.col, 't', 110]), [['Analise de peças', 't', 140], ['Observação', 't', 200], [P.FOTO, 't', 130], ['Liberado para produção?', 't', 140], ['Proteção de molde', 't', 100], ['Realize as devidas alterações volte para continuar o processo', 't', 170], ['19. Parametros correspondem a imagem do molde 03?', 't', 150], ['19. Parametros correspondem a imagem do molde 02?', 't', 150], ['Quem coletou', 't', 180], ['Operador na injetora', 't', 180], ['OP', 't', 70], ID]),
+      linha: c => { const duas = c.protecao === '2 Placas'; return [serie(c.coletado_em), c.periodo, c.maquina, c.ferramenta, c.material, c.cavidades].concat(P.CAMPOS.map(k => (c.v[k.k] == null ? '' : c.v[k.k])), [c.analise.join(', '), c.obs || '', c.liberado, c.protecao, c.alterado ? 'Alterado' : '', duas ? 'Sim' : '', duas ? '' : 'Sim', c.quem || '', c.operador || '', num(c.op), c.id]); }
+    },
     ordens: {
       nome: 'Ordens', chave: 'OP', cadastro: true, col: [['OP', 'x', 80], ['Peça', 'x', 150], ['Matéria-prima', 'x', 120], ['Cavidades', 'n', 85], ['Meta de injetadas por hora', 'n', 170], ['Peso da peça com rebarba (g)', 'k', 185], ['Quantidade total (peças)', 'n', 165], ['Feitas antes do terminal', 'n', 165], ['Situação', 't', 100], ['Feitas no terminal', 'n', 130], ['Faltam', 'n', 90]],
       opcoes: { 'Situação': ['Aberta', 'Fechada', 'Finalizada'] },
       /* a fórmula mora no cabeçalho: apagar uma ordem não leva a conta junto */
       formulas: { 'Feitas no terminal': [';', ','].map(s => `={"Feitas no terminal";ARRAYFORMULA(IF(A2:A=""${s}${s}SUMIF('Hora a hora'!F2:F${s}A2:A${s}'Hora a hora'!M2:M)))}`), Faltam: [';', ','].map(s => `={"Faltam";ARRAYFORMULA(IF(A2:A=""${s}${s}G2:G-H2:H-J2:J))}`) }
     },
-    equipe: { nome: 'Equipe', chave: 'Nome', cadastro: true, col: [['Nome', 'x', 240], ['Função', 't', 120], ['Turno', 't', 80], ['Matrícula', 'x', 100]], opcoes: { 'Função': ['Operador', 'Encarregado'], Turno: ['A', 'B', 'C'] } },
+    /* com o RH ligado, aqui só ficam as escolhas de quem entra ou não (coluna Do RH) e quem não está no RH */
+    equipe: { nome: 'Equipe', chave: 'Nome', cadastro: true, col: [['Nome', 'x', 240], ['Função', 't', 120], ['Turno', 't', 80], ['Matrícula', 'x', 100], ['Do RH', 't', 110]], opcoes: { 'Função': ['Operador', 'Encarregado'], Turno: ['A', 'B', 'C'], 'Do RH': ['Entra', 'Não entra'] } },
     listas: {
       nome: 'Listas', chave: ['Lista', 'Item'], cadastro: true, col: [['Lista', 't', 180], ['Item', 'x', 260]], opcoes: { Lista: ['Injetora', 'Matéria-prima', 'Motivo de chamado', 'Motivo de refugo', 'Motivo de parada'] },
       inicio: [].concat(['INJETORA-01', 'INJETORA-02', 'INJETORA-03', 'INJETORA-04', 'INJETORA-05', 'INJETORA - HORIZONTAL'].map(x => ['Injetora', x]), ['Troca de molde', 'Borracha fora do padrão', 'Falta de arame', 'Problema na máquina', 'Dúvida de qualidade'].map(x => ['Motivo de chamado', x]),
@@ -379,11 +435,13 @@
     comandos: { nome: '_comandos', chave: 'ID', escondida: true, soma: true, col: [['Quando', 'dh', 150], ['Injetora', 't', 160], ['Comando', 't', 160], ['Dados', 'x', 400], ['Aparelho', 't', 100], ['ID', 'x', 90]] }
   };
   /* o que o script precisa para criar a aba quando ela não existe */
-  const definicao = a => ({ nome: a.nome, cab: a.col.map(c => c[0]), fmt: a.col.map(c => FORMATO[c[1]]), larg: a.col.map(c => c[2]), escondida: !!a.escondida, opcoes: a.opcoes || null, inicio: a.inicio || null, formulas: a.formulas || null });
+  const definicao = a => ({ nome: a.nome, cab: a.col.map(c => c[0]), fmt: a.col.map(c => FORMATO[c[1]]), larg: a.col.map(c => c[2]), escondida: !!a.escondida, opcoes: a.opcoes || null, inicio: a.inicio || null, formulas: a.formulas || null, cores: a.cores || null });
   const definicoes = () => Object.values(ABAS).map(definicao);
+  /* a aba RH quem cria e escreve é o script, com a lista que o banco do RH manda. O app só lê */
+  const RH = { nome: 'RH', col: [['Nome'], ['Cargo'], ['Setor'], ['Turno'], ['Matrícula'], ['Recebida em']] };
 
   /* ---------- o que mudou na injetora vira linha nas abas ---------- */
-  const TAB = { apontamentos_hora: 'hora', historico_caixas: 'caixas', historico_turnos: 'controle', manutencoes_maquina: 'manutencao', chamados: 'chamados' };
+  const TAB = { apontamentos_hora: 'hora', historico_caixas: 'caixas', historico_turnos: 'controle', manutencoes_maquina: 'manutencao', chamados: 'chamados', parametros: 'parametros' }, cabDe = a => a.col.map(c => c[0]).filter(c => c !== a.foto);
   /* detalhe do turno encerrado: hora a hora, caixas e manutenção, para o Admin abrir depois sem vasculhar as abas */
   function detalhe(e, h) {
     const meu = x => x.sessao_id === h.id, dentro = m => (h.trechos || []).some(([i, f]) => R.ms(m.iniciado_em) < f && (m.finalizado_em ? R.ms(m.finalizado_em) : f) > i);
@@ -394,13 +452,15 @@
   function mudancas(antes, depois) {
     const fora = [], reg = [];
     for (const tb in TAB) {
-      const velhas = new Map(antes[tb].map(x => [x.id, JSON.stringify(x)])), novas = [], muda = [];
-      for (const x of depois[tb]) { const v = velhas.get(x.id); if (v == null) novas.push(x); else if (v !== JSON.stringify(x)) muda.push(x); else continue; if (tb === 'historico_turnos') reg.push([x.id, tb, diaNum(R.diaDoTurno(x.turno_id, x.trechos[0][0])), JSON.stringify(x), cabe(detalhe(depois, x))]); else if (tb === 'chamados') reg.push([x.id, tb, diaNum(R.ms(x.criado_em)), JSON.stringify(x), '']); }
-      const a = ABAS[TAB[tb]]; if (novas.length) fora.push({ aba: a.nome, chave: a.chave, cab: a.col.map(c => c[0]), linhas: novas.map(a.linha) }); if (muda.length) fora.push({ aba: a.nome, chave: a.chave, cab: a.col.map(c => c[0]), linhas: muda.map(a.linha), muda: true });
+      const velhas = new Map((antes[tb] || []).map(x => [x.id, JSON.stringify(x)])), novas = [], muda = [];
+      for (const x of depois[tb] || []) { const v = velhas.get(x.id); if (v == null) novas.push(x); else if (v !== JSON.stringify(x)) muda.push(x); else continue; if (tb === 'historico_turnos') reg.push([x.id, tb, diaNum(R.diaDoTurno(x.turno_id, x.trechos[0][0])), JSON.stringify(x), cabe(detalhe(depois, x))]); else if (tb === 'chamados') reg.push([x.id, tb, diaNum(R.ms(x.criado_em)), JSON.stringify(x), '']); }
+      const a = ABAS[TAB[tb]]; if (novas.length) fora.push({ aba: a.nome, chave: a.chave, cab: cabDe(a), linhas: novas.map(a.linha) }); if (muda.length) fora.push({ aba: a.nome, chave: a.chave, cab: cabDe(a), linhas: muda.map(a.linha), muda: true });
     }
     if (reg.length) fora.push({ aba: ABAS.registros.nome, chave: null, cab: ABAS.registros.col.map(c => c[0]), linhas: reg });
     return fora;
   }
+  /* desempenho e refugo para as linhas que entraram antes de essas colunas existirem. Só completa: linha que alguém apagou não volta */
+  const completa = hs => ({ aba: ABAS.controle.nome, chave: ABAS.controle.chave, cab: [ABAS.controle.chave, 'Desempenho', '% de refugo'], linhas: hs.map(h => { const l = ABAS.controle.linha(h); return [l[28], l[29], l[30]]; }), muda: true, existe: true });
   const comandos = (maq, ops, aparelho) => ({ aba: ABAS.comandos.nome, chave: null, cab: ABAS.comandos.col.map(c => c[0]), linhas: ops.map(o => [serie(o.t), maq, o.fn || o.k + (o.tb ? ' ' + o.tb : ''), JSON.stringify(o), aparelho, o.id]) });
 
   /* ---------- cadastros: da planilha para o app. Quem digita na planilha escreve de vários jeitos, então aqui se aceita quase tudo ---------- */
@@ -413,14 +473,34 @@
     return m.slice(1).map(l => { const o = {}; aba.col.forEach((c, i) => { o[c[0]] = idx[i] < 0 ? '' : l[idx[i]]; }); return o; });
   }
   const dataBr = iso => String(iso).split('-').reverse().join('/'), dataIso = c => { const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(txt(c)); return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : txt(c); };
+  /* ---------- pessoas ----------
+     Quem manda é o RH: cargo e turno saem dele, e quem entra, sai ou muda de turno lá muda aqui sozinho. Operador de injetora e encarregado entram
+     sem ninguém marcar; os outros aparecem na lista do Admin desmarcados. A aba Equipe guarda só as escolhas do Admin e quem não está no RH. */
+  const turnoRh = v => { const s = semAcento(v), m = /(?:^|\bturno )([abc])$/.exec(s); return /noite|noturn/.test(s) ? 3 : /tarde/.test(s) ? 2 : /manha/.test(s) ? 1 : m ? { a: 1, b: 2, c: 3 }[m[1]] : null; };
+  const funcaoRh = v => { const s = semAcento(v); return /encarreg/.test(s) ? 'responsaveis' : /operador.*injet/.test(s) ? 'operadores' : null; }, funcaoDe = v => (/^(encarreg|respons|lider|supervis)/.test(semAcento(v)) ? 'responsaveis' : 'operadores');
+  /* o RH pode mandar o nome todo em maiúsculas */
+  const bonito = n => { const s = String(n).trim().replace(/\s+/g, ' '); return /[a-zà-ÿ]/.test(s) ? s : s.toLowerCase().replace(/(^|[\s'’-])([a-zà-ÿ])/g, (_, a, b) => a + b.toUpperCase()).replace(/ (Da|De|Do|Das|Dos|E)(?= )/g, m => m.toLowerCase()); };
+  function lePessoas(bruto, c, unico) {
+    const eq = tabela(bruto, ABAS.equipe).map(p => ({ nome: txt(p.Nome), funcao: txt(p['Função']), turno_id: turnoDe(txt(p.Turno)), matricula: txt(p['Matrícula']), do_rh: semAcento(txt(p['Do RH'])) })).filter(p => p.nome).map(p => Object.assign(p, { id: chaveDe(p.nome), do_rh: /^n/.test(p.do_rh) ? 'nao' : p.do_rh ? 'sim' : '' }));
+    const bRh = tabela(bruto, RH).filter(p => txt(p.Nome)), usadas = new Set(), ids = new Set(), poe = (tb, x) => c[tb].push(x); c.rh = []; c.marcas = []; c.sem_turno = []; c.rh_em = bRh.length ? txt(bRh[0]['Recebida em']) : '';
+    for (const p of bRh) {
+      const nome = bonito(txt(p.Nome)), matricula = txt(p['Matrícula']), cargo = txt(p.Cargo), setor = txt(p.Setor), turno = txt(p.Turno); let id = chaveDe(nome); if (ids.has(id)) id = chaveDe(`${nome} ${matricula || ids.size}`); ids.add(id);
+      /* a escolha do Admin segue a matrícula, para não se perder quando o RH corrige um nome */
+      const mk = eq.find(e => !usadas.has(e) && e.do_rh && matricula && e.matricula === matricula) || eq.find(e => !usadas.has(e) && e.id === id && (!e.do_rh || !e.matricula || !matricula || e.matricula === matricula)); if (mk) { usadas.add(mk); c.marcas.push(mk); }
+      const f0 = funcaoRh(cargo), t0 = turnoRh(turno), padrao = !!f0 && !!t0, digitada = mk && !mk.do_rh, tb = (mk && mk.funcao && !(digitada && f0) && funcaoDe(mk.funcao)) || f0 || 'operadores', turno_id = t0 || (mk && mk.turno_id) || null, quer = mk && mk.do_rh ? mk.do_rh === 'sim' : padrao || !!(digitada && mk.turno_id), entra = quer && !!turno_id;
+      const x = { id, nome, turno_id, matricula, funcao: tb === 'responsaveis' ? 'Encarregado' : 'Operador', rh: true }; if (entra) poe(tb, x); else if (quer) c.sem_turno.push(nome);
+      c.rh.push(Object.assign({}, x, { cargo, setor, turno_rh: turno, turno_fixo: !!t0, funcao_rh: f0, padrao, entra, tb, marca: mk ? mk.id : null }));
+    }
+    for (const p of eq) { if (usadas.has(p) || p.do_rh) continue; /* escolha de quem já saiu do RH não vale mais */ if (!p.turno_id) { c.sem_turno.push(p.nome); continue; } const tb = funcaoDe(p.funcao); poe(tb, { id: p.id, nome: p.nome, turno_id: p.turno_id, matricula: p.matricula, funcao: p.funcao || 'Operador', rh: false }); }
+    c.operadores = unico(c.operadores); c.responsaveis = unico(c.responsaveis);
+  }
   const FIXOS = { chamado: [[], ['Outro']], refugo: [['Sem Refugo'], ['Outro']], parada: [['Não houve parada'], ['Manutenção', 'Outro']] };
   function leCadastros(bruto) {
     const c = { maquinas: [], materiais: [], motivos: [], operadores: [], responsaveis: [], ordens_producao: [], anotacoes_calendario: [], config_impressao: [{ id: 1, intervalo_apontamento_min: 60 }] }, unico = l => { const vistos = new Set(); return l.filter(x => !vistos.has(x.id) && vistos.add(x.id)); };
     const li = tabela(bruto, ABAS.listas).map(l => ({ lista: semAcento(txt(l.Lista)), item: txt(l.Item) })).filter(l => l.item), da = f => li.filter(l => f.test(l.lista)).map(l => l.item);
     c.maquinas = unico(da(/^injetora|^maquina/).map(nome => ({ id: chaveDe(nome), nome }))); c.materiais = unico(da(/^materia/).map(nome => ({ id: chaveDe(nome), nome })));
     for (const k in FIXOS) { const [ini, fim] = FIXOS[k], fixos = new Set(ini.concat(fim).map(semAcento)), meio = da(new RegExp('^motivos? de ' + k)).filter(x => !fixos.has(semAcento(x))); unico(ini.concat(meio, fim).map(texto => ({ id: `${k}-${chaveDe(texto)}`, texto }))).forEach((x, i) => c.motivos.push({ id: x.id, categoria: k, texto: x.texto, ordem: i, fixo: fixos.has(semAcento(x.texto)) })); }
-    for (const p of tabela(bruto, ABAS.equipe)) { const nome = txt(p.Nome), turno_id = turnoDe(txt(p.Turno)); if (!nome || !turno_id) continue; const mat = txt(p['Matrícula']), x = { id: chaveDe(nome), nome, turno_id, matricula: mat, funcao: txt(p['Função']) || 'Operador' }; (/^(encarreg|respons|lider|supervis)/.test(semAcento(x.funcao)) ? c.responsaveis : c.operadores).push(x); }
-    c.operadores = unico(c.operadores); c.responsaveis = unico(c.responsaveis);
+    lePessoas(bruto, c, unico);
     for (const o of tabela(bruto, ABAS.ordens)) {
       const op = txt(o.OP), peca = txt(o['Peça']), cav = Math.round(nro(o.Cavidades)); if (!op || !peca || !(cav > 0)) continue; const g = nro(o['Peso da peça com rebarba (g)']), total = Math.round(nro(o['Quantidade total (peças)'])), sit = semAcento(txt(o['Situação']));
       c.ordens_producao.push({ id: 'op-' + chaveDe(op), op, codigo: `${peca} (${cav} cavidades)`, peca, materia_prima: txt(o['Matéria-prima']), cavidades: cav, meta_hora: nro(o['Meta de injetadas por hora']), kg_injetada: g > 0 ? g / 1000 * cav : 0, qtd_total: total, feitas_antes: Math.round(nro(o['Feitas antes do terminal'])), status: /^fin/.test(sit) ? 'finalizada' : /^fech/.test(sit) ? 'fechada' : 'aberta' });
@@ -429,32 +509,34 @@
     for (const a of tabela(bruto, ABAS.marcacoes)) { const turno_id = turnoDe(txt(a.Turno)); const data = dataIso(a.Data); if (data && turno_id) c.anotacoes_calendario.push({ id: `${data}|${txt(a.Injetora)}|${turno_id}`, data, maquina: txt(a.Injetora), turno_id, tipo: /^manut/.test(semAcento(txt(a.Tipo))) ? 'manutencao' : 'parada', nota: txt(a['Observação']) || null }); }
     const min = ((bruto || {}).ajustes || []).find(l => /apontamento/.test(semAcento(txt(l[0])))); if (min && nro(min[1]) >= 5) c.config_impressao[0].intervalo_apontamento_min = nro(min[1]);
     /* quem está na planilha pela metade: aparece no Admin para alguém completar, em vez de sumir sem explicação */
-    c.pela_metade = tabela(bruto, ABAS.equipe).filter(p => txt(p.Nome) && !turnoDe(txt(p.Turno))).map(p => `${txt(p.Nome)}, sem turno`).concat(tabela(bruto, ABAS.ordens).filter(o => (txt(o.OP) || txt(o['Peça'])) && !(txt(o.OP) && txt(o['Peça']) && nro(o.Cavidades) > 0)).map(o => `Ordem ${txt(o.OP) || txt(o['Peça'])}, falta ${!txt(o.OP) ? 'o número' : !txt(o['Peça']) ? 'a peça' : 'as cavidades'}`));
+    c.pela_metade = c.sem_turno.map(n => `${n}, sem turno`).concat(tabela(bruto, ABAS.ordens).filter(o => (txt(o.OP) || txt(o['Peça'])) && !(txt(o.OP) && txt(o['Peça']) && nro(o.Cavidades) > 0)).map(o => `Ordem ${txt(o.OP) || txt(o['Peça'])}, falta ${!txt(o.OP) ? 'o número' : !txt(o['Peça']) ? 'a peça' : 'as cavidades'}`));
     return c;
   }
   /* do app para a planilha: que aba, que linha e o que escrever nela */
   const TURNO = { 1: 'A', 2: 'B', 3: 'C' }, LISTA = { maquinas: 'Injetora', materiais: 'Matéria-prima', chamado: 'Motivo de chamado', refugo: 'Motivo de refugo', parada: 'Motivo de parada' };
   function paraPlanilha(tb, x) {
     if (tb === 'ordens_producao') return { aba: ABAS.ordens.nome, chave: { OP: x.op }, linha: { OP: x.op, 'Peça': x.peca, 'Matéria-prima': x.materia_prima, Cavidades: x.cavidades, 'Meta de injetadas por hora': x.meta_hora, 'Peso da peça com rebarba (g)': x.kg_injetada > 0 ? R.arred(x.kg_injetada / x.cavidades * 1000, 2) : '', 'Quantidade total (peças)': x.qtd_total, 'Feitas antes do terminal': x.feitas_antes || 0, 'Situação': { aberta: 'Aberta', fechada: 'Fechada', finalizada: 'Finalizada' }[x.status] || 'Aberta' } };
-    if (tb === 'operadores' || tb === 'responsaveis') return { aba: ABAS.equipe.nome, chave: { Nome: x.nome }, linha: { Nome: x.nome, 'Função': tb === 'responsaveis' ? 'Encarregado' : 'Operador', Turno: TURNO[x.turno_id], 'Matrícula': x.matricula || '' } };
+    if (tb === 'operadores' || tb === 'responsaveis') return { aba: ABAS.equipe.nome, chave: { Nome: x.nome }, linha: { Nome: x.nome, 'Função': tb === 'responsaveis' ? 'Encarregado' : 'Operador', Turno: TURNO[x.turno_id], 'Matrícula': x.matricula || '', 'Do RH': '' } };
+    if (tb === 'marcas') return { aba: ABAS.equipe.nome, chave: { Nome: x.nome }, linha: { Nome: x.nome, 'Função': x.funcao || '', Turno: TURNO[x.turno_id] || '', 'Matrícula': x.matricula || '', 'Do RH': x.do_rh === 'nao' ? 'Não entra' : 'Entra' } };
     if (tb === 'maquinas' || tb === 'materiais' || tb === 'motivos') { const l = { Lista: LISTA[tb === 'motivos' ? x.categoria : tb], Item: x.nome || x.texto }; return { aba: ABAS.listas.nome, chave: l, linha: l }; }
     if (tb === 'anotacoes_calendario') { const k = { Data: dataBr(x.data), Injetora: x.maquina, Turno: TURNO[x.turno_id] }; return { aba: ABAS.marcacoes.nome, chave: k, linha: Object.assign({ Tipo: x.tipo === 'manutencao' ? 'Manutenção' : 'Parada', 'Observação': x.nota || '' }, k) }; }
     if (tb === 'config_impressao') return { ajuste: 'apontamento', valor: x.intervalo_apontamento_min };
     return null;
   }
 
-  const A = { ESQUEMA, ABAS, FORMATO, definicoes, mudancas, comandos, leCadastros, paraPlanilha, detalhe, serie, soDia, soHora, diaNum, semAcento, chaveDe, turnoDe, nro, txt };
+  const A = { ESQUEMA, ABAS, FORMATO, definicoes, mudancas, completa, comandos, turnoRh, bonito, leCadastros, paraPlanilha, detalhe, serie, soDia, soHora, diaNum, semAcento, chaveDe, turnoDe, nro, txt };
   if (typeof module !== 'undefined' && module.exports) module.exports = A; else raiz.Abas = A;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* ===================== guarda.js ===================== */
-/* Memória do aparelho: o endereço da planilha, a última cópia de cada injetora e os lançamentos que ainda não foram gravados.
+/* Memória do aparelho: o endereço da planilha, a última cópia de cada injetora, os lançamentos que ainda não foram gravados
+   e as fotos que ainda não subiram.
    Fica num banco só do terminal: outro sistema aberto no mesmo endereço do GitHub não apaga. Sem ele, o app vive só na memória. */
 (function (raiz) {
   'use strict';
-  const NOME = 'vitalbor-terminal', LOJAS = ['cfg', 'docs', 'fila'], mem = {}; for (const l of LOJAS) mem[l] = new Map(); let db = null;
+  const NOME = 'vitalbor-terminal', LOJAS = ['cfg', 'docs', 'fila', 'fotos'], mem = {}; for (const l of LOJAS) mem[l] = new Map(); let db = null;
   const abre = () => new Promise(ok => {
-    try { const p = indexedDB.open(NOME, 1); p.onupgradeneeded = () => { for (const l of LOJAS) if (!p.result.objectStoreNames.contains(l)) p.result.createObjectStore(l); }; p.onsuccess = () => { db = p.result; db.onversionchange = () => { db.close(); db = null; }; ok(true); }; p.onerror = p.onblocked = () => ok(false); } catch (e) { ok(false); }
+    try { const p = indexedDB.open(NOME, 2); p.onupgradeneeded = () => { for (const l of LOJAS) if (!p.result.objectStoreNames.contains(l)) p.result.createObjectStore(l); }; p.onsuccess = () => { db = p.result; db.onversionchange = () => { db.close(); db = null; }; ok(true); }; p.onerror = p.onblocked = () => ok(false); } catch (e) { ok(false); }
   });
   /* 'strict': só responde depois que o lançamento está mesmo no disco do tablet */
   const faz = (loja, f) => new Promise((ok, erro) => { try { const t = db.transaction(loja, 'readwrite', { durability: 'strict' }); f(t.objectStore(loja)); t.oncomplete = () => ok(true); t.onerror = t.onabort = () => erro(t.error); } catch (e) { erro(e); } });
@@ -479,7 +561,7 @@
   const R = raiz.Regras, A = raiz.Abas, G = raiz.Guarda, clona = o => JSON.parse(JSON.stringify(o)), espera = ms => new Promise(r => setTimeout(r, ms));
   const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(9)), b => (b % 36).toString(36)).join('');
   /* ligado: null enquanto não se sabe, false quando falta o endereço ou o código, true depois da primeira resposta da planilha */
-  const B = { pronto: false, demora: false, ligado: null, motivo: '', semRede: false, gravando: false, erro: '', ocupado: false, fila: [], senha: '', planilha: '' };
+  const B = { pronto: false, demora: false, ligado: null, motivo: '', semRede: false, gravando: false, erro: '', ocupado: false, fila: [], senha: '', planilha: '', script: 0, fotos: [], fotoErro: '' };
   const docs = {}, guardado = {}, vazios = {}, ouvintes = new Set(), recusas = new Set(), ultT = {};
   let cfg = null, base = 0, desvio = 0, cad = { v: '', d: A.leCadastros({}) }, regServidor = 0, ger = 0, avisado = false, drenando = false, falhas = 0, aparelho = '';
 
@@ -564,10 +646,25 @@
         if (r.erro === 'codigo') { desliga('codigo'); break; } if (r.erro === 'base') { await abreNaPlanilha(); continue; }
         mal(r); await dorme(Math.min(r.erro === 'ocupado' ? 3000 : 30000, 800 * 2 ** Math.min(falhas, 6)) * (0.7 + Math.random() * 0.6));
       }
-    } finally { drenando = false; B.gravando = false; emite(); }
+    } finally { drenando = false; B.gravando = false; emite(); } mandaFotos();
+  }
+  /* ---------- fotos das coletas ----------
+     A foto é pesada, então vai depois da linha dela, uma de cada vez, e fica guardada no aparelho até a planilha confirmar */
+  let mandando = false, fotoRuim = 0, fotoDepois = 0;
+  function guardaFoto(f) { B.fotos.push(f); G.poe('fotos', f.id, f); fotoDepois = 0; emite(); mandaFotos(); }
+  function tiraFoto(f) { B.fotos = B.fotos.filter(x => x !== f); G.tira('fotos', f.id); }
+  async function mandaFotos() {
+    if (mandando || !B.fotos.length || !cfg || B.ligado !== true || Date.now() < fotoDepois) return; mandando = true;
+    try {
+      for (const f of B.fotos.slice()) {
+        if (B.fila.some(x => x.op.v && x.op.v.id === f.id)) continue; let r; try { r = await pede('foto', { aba: f.aba, id: f.id, coluna: f.coluna, nome: f.nome, dados: f.dados }, 120); } catch (e) { r = { rede: 1 }; }
+        if (r.ok || r.erro === 'linha') { tiraFoto(f); fotoRuim = 0; B.fotoErro = ''; if (r.erro) recusa(null, 'A foto não entrou: a linha da coleta não está mais na planilha.'); continue; }
+        B.fotoErro = r.rede || r.erro === 'ocupado' ? '' : r.erro === 'acao' || B.script < 3 ? 'Falta colar o script novo (Codigo.txt) na planilha.' : `A planilha não aceitou a foto: ${r.msg || r.erro}`; fotoDepois = Date.now() + Math.min(10 * 60000, 15000 * 2 ** fotoRuim++); break;
+      }
+    } finally { mandando = false; emite(); }
   }
   /* espera que pode ser interrompida: a internet voltou, alguém tocou em tentar de novo */
-  const sonos = new Set(), dorme = ms => new Promise(ok => { const s = () => { clearTimeout(t); sonos.delete(s); ok(); }, t = setTimeout(s, ms); sonos.add(s); }), acorda = () => { for (const s of [...sonos]) s(); drena(); consulta(); };
+  const sonos = new Set(), dorme = ms => new Promise(ok => { const s = () => { clearTimeout(t); sonos.delete(s); ok(); }, t = setTimeout(s, ms); sonos.add(s); }), acorda = () => { for (const s of [...sonos]) s(); fotoDepois = 0; drena(); consulta(); };
   function bem() { falhas = 0; if (B.semRede || B.erro) { B.semRede = false; B.erro = ''; emite(); } }
   function mal(r) { falhas++; const rede = !!r.rede, er = r.erro === 'ocupado' ? (falhas > 6 ? 'A planilha está muito ocupada.' : '') : r.erro ? 'A planilha não aceitou gravar: ' + (r.msg || r.erro) : r.msg || ''; const s = rede && (falhas > 1 || navigator.onLine === false); if (s !== B.semRede || er !== B.erro) { B.semRede = s; B.erro = er; emite(); } }
 
@@ -582,7 +679,7 @@
   function recebeCad(c) { cad = { v: c.v, d: A.leCadastros(c.t) }; for (const k in vazios) delete vazios[k]; G.poe('cfg', 'cad', c); ger++; }
   function recebeTudo(r) {
     if (r.base && base && r.base !== base) { for (const id in docs) delete docs[id]; for (const id in guardado) delete guardado[id]; G.limpa('docs'); esqueceHistorico(); }
-    if (r.base && r.base !== base) { base = r.base; G.poe('cfg', 'base', base); } for (const id in r.docs) recebe(id, r.docs[id]); if (r.cad) recebeCad(r.cad); if (r.reg) regServidor = r.reg; mudou();
+    if (r.base && r.base !== base) { base = r.base; G.poe('cfg', 'base', base); } for (const id in r.docs) recebe(id, r.docs[id]); if (r.cad) recebeCad(r.cad); if (r.reg) regServidor = r.reg; B.script = r.s || 1; mudou();
   }
   /* o formato do que está guardado é de uma versão mais nova do app: gravar com esta estragaria */
   const velho = () => Object.values(docs).some(d => (d.e.formato || 1) > R.FORMATO);
@@ -591,7 +688,7 @@
   let relogioC = null, consultando = false, ruins = 0; B.ritmo = () => 20000;
   async function consulta() {
     if (consultando || !cfg || B.ligado === false || !B.pronto) return; consultando = true;
-    try { const vs = {}; for (const id in docs) vs[id] = docs[id].v; const r = await pede('novo', { base, cv: cad.v, vs }, 30); if (r.erro === 'codigo') desliga('codigo'); else if (r.erro) { ruins++; if (!B.fila.length && ruins > 2 && r.erro !== 'ocupado') mal(r); } else { ruins = 0; if (!B.fila.length) bem(); recebeTudo(r); if (B.ligado !== true) { B.ligado = true; emite(); } } }
+    try { const vs = {}; for (const id in docs) vs[id] = docs[id].v; const r = await pede('novo', { base, cv: cad.v, vs }, 30); if (r.erro === 'codigo') desliga('codigo'); else if (r.erro) { ruins++; if (!B.fila.length && ruins > 2 && r.erro !== 'ocupado') mal(r); } else { ruins = 0; if (!B.fila.length) bem(); recebeTudo(r); if (B.ligado !== true) { B.ligado = true; emite(); } mandaFotos(); } }
     catch (e) { ruins++; if (ruins > 1 && !B.fila.length) mal({ rede: 1, msg: e.estranho ? e.message : '' }); } finally { consultando = false; agenda(); }
   }
   const agenda = () => { clearTimeout(relogioC); relogioC = setTimeout(consulta, document.hidden ? 90000 : Math.min(60000, B.ritmo() * 1.6 ** Math.min(ruins, 4))); };
@@ -602,11 +699,11 @@
   /* o endereço que o QR do Admin leva para outro tablet: só o número da implantação e o código */
   const convite = () => { const m = /^https:\/\/script\.google\.com\/macros\/s\/([\w-]+)\/exec$/.exec(cfg.url); return `${location.origin}${location.pathname}#ligar=${m ? m[1] : 'u' + encodeURIComponent(cfg.url)}.${arrumaCodigo(cfg.codigo)}`; };
   function leConvite() { const m = /^#ligar=(.+)\.([A-Z0-9]+)$/.exec(location.hash); if (!m) return null; history.replaceState(null, '', location.pathname + location.search); const url = /^uhttp/.test(m[1]) ? arrumaLink(decodeURIComponent(m[1].slice(1))) : `https://script.google.com/macros/s/${m[1]}/exec`; return url ? { url, codigo: m[2] } : null; }
-  const DIZ = { codigo: 'O código não confere. Ele está na aba Ajustes da planilha.', ocupado: 'A planilha está ocupada. Tente de novo.', senha: 'A senha do Admin não confere.', existe: 'Já existe na planilha.', acao: 'A planilha não aceitou. Atualize o script dela.' };
+  const DIZ = { codigo: 'O código não confere. Ele está na aba Ajustes da planilha.', ocupado: 'A planilha está ocupada. Tente de novo.', senha: 'A senha do Admin não confere.', existe: 'Já existe na planilha.', acao: 'A planilha não aceitou. Falta colar o script novo (Codigo.txt) nela.', link: 'A planilha ainda não sabe o próprio endereço. Feche e abra o terminal e tente de novo.' };
   function desliga(motivo) { B.ligado = false; B.motivo = motivo; emite(); }
   async function ligar(link, codigo) {
     const url = arrumaLink(link), c = arrumaCodigo(codigo); if (!url) return 'Esse não é o link do App da Web. Ele começa com https://script.google.com e termina em /exec.'; if (c.length < 4) return 'Digite o código dos tablets.'; const novo = { url, codigo: c }, outra = cfg && cfg.url !== url;
-    if (outra && B.fila.length) return `Ainda há ${B.fila.length} lançamentos deste aparelho para gravar na planilha de antes. Espere irem.`; let r; try { r = await pede('abrir', { esquema: A.ESQUEMA, abas: A.definicoes(), vs: {}, link: url }, 90, novo); } catch (e) { return e.estranho ? 'Esse link não respondeu como a planilha do terminal. Confira se o acesso está como Qualquer pessoa.' : 'Não consegui falar com a planilha. Confira a internet e o link.'; }
+    if (outra && B.fila.length + B.fotos.length) return `Ainda há ${B.fila.length ? `${B.fila.length} lançamentos` : `${B.fotos.length} fotos`} deste aparelho para gravar na planilha de antes. Espere irem.`; let r; try { r = await pede('abrir', { esquema: A.ESQUEMA, abas: A.definicoes(), vs: {}, link: url }, 90, novo); } catch (e) { return e.estranho ? 'Esse link não respondeu como a planilha do terminal. Confira se o acesso está como Qualquer pessoa.' : 'Não consegui falar com a planilha. Confira a internet e o link.'; }
     if (r.erro) return DIZ[r.erro] || r.msg || 'A planilha recusou.'; if (outra) { B.senha = ''; B.planilha = ''; } cfg = novo; await G.poe('cfg', 'planilha', cfg); B.ligado = true; B.motivo = ''; recebeTudo(r); B.pronto = true; mudou(); drena(); agenda(); return '';
   }
   async function abreNaPlanilha() {
@@ -615,7 +712,7 @@
   }
   async function abrir() {
     await G.abre(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); const veio = leConvite(); cfg = (await G.le('cfg', 'planilha')) || null; aparelho = (await G.le('cfg', 'aparelho')) || uid().slice(0, 4).toUpperCase(); G.poe('cfg', 'aparelho', aparelho); desvio = (await G.le('cfg', 'desvio')) || 0; base = (await G.le('cfg', 'base')) || 0;
-    B.fila = (await G.todos('fila')).sort((a, b) => a.op.t - b.op.t); for (const x of B.fila) ultT[x.maq] = Math.max(ultT[x.maq] || 0, x.op.t); for (const d of await G.todos('docs')) recebe(d.id, d); const c = await G.le('cfg', 'cad'); if (c) recebeCad(c);
+    B.fila = (await G.todos('fila')).sort((a, b) => a.op.t - b.op.t); for (const x of B.fila) ultT[x.maq] = Math.max(ultT[x.maq] || 0, x.op.t); B.fotos = await G.todos('fotos'); completou = await G.le('cfg', 'completou'); for (const d of await G.todos('docs')) recebe(d.id, d); const c = await G.le('cfg', 'cad'); if (c) recebeCad(c);
     if (veio && !(cfg && cfg.url === veio.url && cfg.codigo === veio.codigo)) { const er = await ligar(veio.url, veio.codigo); if (!er) return mudou(); /* o QR trouxe o endereço, mas a planilha não respondeu: deixa tudo preenchido para tentar de novo com um toque */ B.convidado = { link: veio.url, cod: veio.codigo, erro: er }; if (!cfg) { B.ligado = false; return mudou(); } }
     if (!cfg) { B.ligado = false; return mudou(); } if (c) { B.pronto = true; mudou(); drena(); }
     const t = setTimeout(() => { if (!B.pronto) { B.demora = true; emite(); } }, 9000); while (!(await abreNaPlanilha())) { if (B.ligado === false) break; if (!B.pronto) { B.demora = true; emite(); } await dorme(Math.min(30000, 1500 * 2 ** Math.min(falhas, 5))); } clearTimeout(t); drena(); agenda();
@@ -626,9 +723,12 @@
   /* ---------- cadastros: gravam direto na planilha e esperam a resposta, porque precisam da senha ---------- */
   async function cadastra(tb, antes, v, tb2) {
     const depois = v && Object.assign({}, antes, v), nega = m => ({ data: null, error: { message: m } }), era = A.paraPlanilha(tb, antes || depois), vai = depois && A.paraPlanilha(tb2 || tb, depois); if (!era) return nega('Este cadastro não vai para a planilha.'); if (!B.senha) return nega('Entre no Admin de novo.');
-    B.ocupado = true; emite(); let r; try { for (let k = 0; k < 4; k++) { r = await pede('cadastro', era.ajuste ? { senha: B.senha, ajuste: era.ajuste, valor: vai.valor } : { senha: B.senha, aba: era.aba, chave: era.chave, linha: vai ? vai.linha : null, novo: !antes }); if (r.erro !== 'ocupado') break; await espera(1500); } } catch (e) { r = { erro: 'rede' }; } finally { B.ocupado = false; }
+    B.ocupado = true; emite(); let r; try { for (let k = 0; k < 4; k++) { r = await pede('cadastro', era.ajuste ? { senha: B.senha, ajuste: era.ajuste, valor: vai.valor } : { senha: B.senha, aba: era.aba, chave: era.chave, linha: vai ? vai.linha : null, novo: !antes && tb !== 'marcas' }); if (r.erro !== 'ocupado') break; await espera(1500); } } catch (e) { r = { erro: 'rede' }; } finally { B.ocupado = false; }
     if (r.erro === 'rede') { emite(); return nega('Sem internet. O cadastro só grava com a planilha respondendo.'); } if (r.erro) { if (r.erro === 'senha') B.senha = ''; emite(); return nega(DIZ[r.erro] || r.msg || 'A planilha recusou.'); } recebeCad(r.cad); mudou(); return { data: depois, error: null };
   }
+  /* o comando que liga o banco do RH nesta planilha. Vem do script porque leva a chave junto, e a chave não pode ficar no GitHub */
+  async function comandoRh() { let r; try { r = await pede('ligar_rh', { senha: B.senha, link: cfg.url }); } catch (e) { return { erro: 'Sem internet. O comando vem da planilha.' }; } if (r.erro) { if (r.erro === 'senha') B.senha = ''; return { erro: DIZ[r.erro] || r.msg || 'A planilha recusou.' }; } return r; }
+  async function verFoto(id) { const f = B.fotos.find(x => x.id === id); if (f) return { url: 'data:image/jpeg;base64,' + f.dados }; try { const r = await pede('ver_foto', { aba: A.ABAS.parametros.nome, coluna: A.ABAS.parametros.foto, id }); return r.url ? r : { erro: r.erro === 'acao' ? DIZ.acao : 'Esta coleta está sem foto na planilha.' }; } catch (e) { return { erro: 'Sem internet. A foto está na planilha.' }; } }
   async function entrarAdmin(senha) { let r; try { r = await pede('entrar', { senha }); } catch (e) { return 'Sem internet. A senha é conferida na planilha.'; } if (r.erro) return DIZ[r.erro] || r.msg || 'A planilha recusou.'; B.senha = senha; B.planilha = r.planilha || ''; emite(); return ''; }
 
   /* ---------- histórico: vem da planilha só quando alguém abre o Admin ---------- */
@@ -637,12 +737,17 @@
   /* devolve 'pronto', 'carregando' ou 'erro'. Se já tem o período e só faltam linhas novas, busca sem travar a tela */
   function precisa(tb, de) {
     const h = hist[tb], dn = de > 0 ? A.diaNum(de) : 0, tem = h.de != null && dn >= h.de; if (tem && h.linha >= regServidor) return 'pronto';
-    if (!h.indo && B.ligado && !(h.erro && Date.now() - h.erro < 12000)) { h.indo = true; busca(tb, h, dn, tem).then(() => { h.erro = 0; }, () => { h.erro = Date.now(); setTimeout(emite, 12500); }).then(() => { h.indo = false; mudou(); }); }
+    if (!h.indo && B.ligado && !(h.erro && Date.now() - h.erro < 12000)) { h.indo = true; busca(tb, h, dn, tem).then(() => { h.erro = 0; if (tb === 'historico_turnos') completa(); }, () => { h.erro = Date.now(); setTimeout(emite, 12500); }).then(() => { h.indo = false; mudou(); }); }
     return tem ? 'pronto' : h.indo ? 'carregando' : 'erro';
   }
   async function busca(tb, h, dn, tem) {
     let linha = tem ? h.linha : 0; for (;;) { const r = await pede('historico', { senha: B.senha, tabela: tb, de: tem ? h.de : dn, linha: linha || undefined }, 90); if (r.erro) { if (r.erro === 'senha') B.senha = ''; throw new Error(r.erro); } for (const [id, , j] of r.regs) try { h.l.set(id, JSON.parse(j)); } catch (e) { /* linha mexida à mão: fica de fora */ } linha = Math.max(linha, r.linha); if (!r.mais) break; ger++; emite(); }
     h.linha = linha; h.de = tem ? h.de : dn;
+  }
+  /* linhas de antes da versão com desempenho e refugo: o Admin completa uma vez, quando abre o histórico */
+  let completou = null; async function completa() {
+    if (completou === base || B.script < 3) return; const era = completou, alvo = base, hs = [...hist.historico_turnos.l.values()]; completou = base;
+    try { for (let i = 0; i < hs.length; i += 100) { const r = await pede('gravar', { base, docs: [], linhas: [A.completa(hs.slice(i, i + 100))] }, 90); if (!r.ok) throw new Error(r.erro); } if (alvo === base) G.poe('cfg', 'completou', base); } catch (e) { completou = era; }
   }
   function detalhe(id) { const d = detalhes[id]; if (d) return d.j ? 'pronto' : d.erro ? 'erro' : 'carregando'; const n = (detalhes[id] = { j: null, erro: false }); pede('detalhe', { senha: B.senha, id }).then(r => { n.j = r.j ? JSON.parse(r.j) : { apontamentos_hora: [], historico_caixas: [], manutencoes_maquina: [] }; }).catch(() => { n.erro = true; setTimeout(() => { if (detalhes[id] === n) delete detalhes[id]; }, 8000); }).then(mudou); return 'carregando'; }
 
@@ -651,7 +756,7 @@
   function mudou() { ger++; emite(); }
 
   Object.assign(B, {
-    abrir, ligar, agora, visao, maquinas, idDe, tabela: linhas, from: tb => new Consulta(tb), precisa, detalhe, entrarAdmin, sairAdmin: () => { B.senha = ''; }, convite, tentar: acorda, velho, link: () => (cfg ? cfg.url : ''), aparelho: () => aparelho, relogioErrado: () => Math.abs(desvio) > 5 * R.MIN, pelaMetade: () => cad.d.pela_metade || [],
+    abrir, ligar, agora, visao, maquinas, idDe, tabela: linhas, from: tb => new Consulta(tb), precisa, detalhe, entrarAdmin, sairAdmin: () => { B.senha = ''; }, convite, tentar: acorda, velho, link: () => (cfg ? cfg.url : ''), aparelho: () => aparelho, relogioErrado: () => Math.abs(desvio) > 5 * R.MIN, pelaMetade: () => cad.d.pela_metade || [], guardaFoto, verFoto, comandoRh, rhEm: () => cad.d.rh_em || '', novoId: uid,
     /* o que mexe na produção passa por aqui: uma regra só, conferida de novo sobre o que estiver na planilha */
     rpc: async (fn, v) => { const id = idDe(v.maquina); if (!id) return { data: null, error: { code: 'maquina', message: 'Máquina não encontrada.' } }; const val = Object.assign({ id: uid(), apontamento_id: uid(), pausa_id: uid() }, v), r = grava(id, { k: 'rpc', fn, v: val }); return r.error ? r : { data: val, error: null }; },
     ouvir: f => ouvintes.add(f), aoRecusar: f => recusas.add(f)
@@ -737,7 +842,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    se mudou, baixa tudo por trás, confere arquivo por arquivo e só então avisa na tela. Quem está usando escolhe a hora de tocar em Atualizar. */
 (function (raiz) {
   'use strict';
-  const ouvintes = new Set(), avisa = () => { for (const f of ouvintes) f(); }, V = { atual: '2026-12-23 10:06' }; let nova = false, falha = '', reg = null, pedido = null, aplicando = false;
+  const ouvintes = new Set(), avisa = () => { for (const f of ouvintes) f(); }, V = { atual: '2026-12-23 12:11' }; let nova = false, falha = '', reg = null, pedido = null, aplicando = false;
   addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); pedido = ev; avisa(); }); addEventListener('appinstalled', () => { pedido = null; avisa(); });
   const achou = () => { if (!nova) { nova = true; falha = ''; avisa(); } };
   function olha(w) { if (!w) return; const v = () => { if (w.state === 'installed' && navigator.serviceWorker.controller) achou(); }; w.addEventListener('statechange', v); v(); }
@@ -926,7 +1031,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     return `<div class="filtros">${GRUPOS.map(([k, n, f]) => { const c = qs.filter(f).length; return `<button class="filtro f-${k}${U.filtro === k ? ' sel' : ''}" data-ac="filtro" data-id="${k}" ${c ? '' : 'disabled'} aria-pressed="${U.filtro === k}"><b>${c}</b>${n}</button>`; }).join('')}</div>
         <div class="maqs" data-rola="maqs">${vis.map(cartao).join('') || '<p class="vazio">Nenhuma injetora neste filtro.</p>'}</div>`;
   }
-  const semCadastro = (tx, sec, aba) => `<div class="sem-cad">${ic('pessoa', 'g')}<b>${tx}</b><span>Cadastre no Admin, em ${sec}, ou direto na aba ${aba} da planilha. Aparece aqui em seguida.</span></div>`;
+  const semCadastro = (tx, sec, aba) => `<div class="sem-cad">${ic('pessoa', 'g')}<b>${tx}</b><span>${sec === 'Operadores' && B.rhEm() ? 'A lista vem do RH. Confira no Admin, em Operadores, quem está marcado para entrar.' : `Cadastre no Admin, em ${sec}, ou direto na aba ${aba} da planilha. Aparece aqui em seguida.`}</span></div>`;
   function itemOperador(o, ac) {
     const ab = abertasDe(o.id), viva = ab.find(x => x.s.situacao === 'rodando'), t = B.agora();
     const est = ab.length ? ab.map(x => (x.s.situacao === 'rodando' ? `<span class="tag viva">${esc(x.nome)}</span>` : faltaEncerrar(x.s, t) ? `<span class="tag falta">Falta encerrar, ${esc(x.nome)}</span>` : `<span class="tag pausa">Em ${turnoDe(x.s).refeicao}, ${esc(x.nome)}</span>`)).join('') : '<span>Livre</span>';
@@ -1068,11 +1173,12 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
   /* ---------- teclado ---------- */
   function teclado() {
-    const k = U.tec, tecla = (v, tx) => `<button class="tecla" data-ac="tecla" data-id="${v}">${tx || v}</button>`;
-    return `<div class="veu" data-ac="tec-fecha"></div><div class="janela teclado" role="dialog" aria-modal="true" aria-label="${esc(k.tit)}"><header><h2>${esc(k.tit)}</h2><button class="x" data-ac="tec-fecha" aria-label="Fechar">${ic('fecha')}</button></header><div class="visor"><b>${esc(k.pre || '')}${esc(k.v || '0')}</b>${k.un ? `<span>${k.un}</span>` : ''}</div>${k.dica ? `<p class="dica">${esc(k.dica)}</p>` : ''}<div class="teclas">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => tecla(n)).join('')}${k.dec ? tecla(',') : '<span></span>'}${tecla(0)}<button class="tecla" data-ac="tecla" data-id="apaga" aria-label="Apagar">${ic('apaga')}</button></div><button class="bt primario grande" data-ac="tec-ok">Confirmar</button></div>`;
+    const k = U.tec, tecla = (v, tx) => `<button class="tecla" data-ac="tecla" data-id="${v}">${tx || v}</button>`, topo = `<div class="veu" data-ac="tec-fecha"></div><div class="janela teclado${k.classe ? ' ' + k.classe : ''}" role="dialog" aria-modal="true" aria-label="${esc(k.tit)}"><header><h2>${k.passo ? `<span class="passo">${esc(k.passo)}</span>` : ''}${esc(k.tit)}</h2><button class="x" data-ac="tec-fecha" aria-label="Fechar">${ic('fecha')}</button></header>`;
+    if (k.op) return `${topo}<div class="col">${k.op.map(o => `<button class="bt grande tec-op" data-ac="tec-op" data-id="${esc(o)}">${esc(o)}${k.ult === o ? '<small>igual à última</small>' : ''}</button>`).join('')}</div></div>`;
+    return `${topo}<div class="visor"><b>${esc(k.pre || '')}${esc(k.v || '0')}</b>${k.un ? `<span>${k.un}</span>` : ''}</div>${k.dica ? `<p class="dica">${esc(k.dica)}</p>` : ''}${k.aviso ? `<p class="nota atencao" role="alert">${ic('alerta')}<span>${esc(k.aviso)}</span></p>` : k.ult == null ? '' : `<button class="bt igual" data-ac="tec-igual">Igual à última: <b>${esc(String(k.ult).replace('.', ','))}</b></button>`}<div class="teclas">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => tecla(n)).join('')}${k.dec ? tecla(',') : '<span></span>'}${tecla(0)}<button class="tecla" data-ac="tecla" data-id="apaga" aria-label="Apagar">${ic('apaga')}</button></div><button class="bt primario grande" data-ac="tec-ok">${k.aviso ? 'Está certo, confirmar' : 'Confirmar'}</button></div>`;
   }
   const abreTec = o => { U.tec = Object.assign({ v: '' }, o); desenha(); };
-  function digita(d) { const k = U.tec; if (d === 'apaga') k.v = k.v.slice(0, -1); else if (d === ',') { if (k.dec && !k.v.includes(',')) k.v = (k.v || '0') + ','; } else if (k.v.replace(',', '').length < (k.max || 5)) { if (k.v.includes(',') && k.v.split(',')[1].length >= 1) return; k.v = k.v === '0' ? String(d) : k.v + d; } desenha(); }
+  function digita(d) { const k = U.tec; if (k.op) return; k.aviso = ''; k.certo = null; if (d === 'apaga') k.v = k.v.slice(0, -1); else if (d === ',') { if (k.dec && !k.v.includes(',')) k.v = (k.v || '0') + ','; } else if (k.v.replace(',', '').length < (k.max || 5)) { if (k.v.includes(',') && k.v.split(',')[1].length >= Number(k.dec)) return; k.v = k.v === '0' ? String(d) : k.v + d; } desenha(); }
   function campoTec(campo) {
     const m = U.m, c = U.c, f = U.enc, num = (tit, ok, o) => abreTec(Object.assign({ tit, ok }, o)), pre = mat => String(mat || '').charAt(0).toUpperCase() + '-';
     const grava = (alvo, k) => v => { alvo[k] = v; alvo.erro = ''; };
@@ -1166,7 +1272,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     maquina: b => abre('maquina', { id: b.dataset.id }), filtro: b => { U.filtro = U.filtro === b.dataset.id ? null : b.dataset.id; desenha(); },
     'enc-motref': b => { U.enc.motref = b.dataset.id; desenha(); }, 'enc-he': b => { U.enc.he = b.dataset.id; desenha(); }, 'enc-parada': b => { U.enc.parada = b.dataset.id; desenha(); }, 'enc-lib1': b => { U.enc.lib1 = b.dataset.id; desenha(); }, 'enc-lib2': b => { U.enc.lib2 = b.dataset.id; desenha(); },
     fecha: () => { if (U.m && U.m.cobrado) return; U.m = null; paraAlarme(); desenha(); }, tec: b => campoTec(b.dataset.campo), tecla: b => digita(b.dataset.id), 'tec-fecha': () => { U.tec = null; desenha(); },
-    'tec-ok': () => { const k = U.tec; if (k.txt && !k.v) return; const v = k.txt ? k.v.replace(',', '') : k.dec ? parseFloat((k.v || '0').replace(',', '.')) || 0 : parseInt(k.v || '0', 10) || 0; U.tec = null; k.ok(v); desenha(); },
+    'tec-op': b => { const k = U.tec; U.tec = null; k.ok(b.dataset.id); desenha(); }, 'tec-igual': () => { const k = U.tec; U.tec = null; k.ok(k.ult); desenha(); },
+    'tec-ok': () => { const k = U.tec; if (!k || k.op) return; if ((k.txt || k.obriga) && !k.v) return k.obriga ? toast('Digite o valor que está na máquina.') : undefined; const v = k.txt ? k.v.replace(',', '') : k.dec ? parseFloat((k.v || '0').replace(',', '.')) || 0 : parseInt(k.v || '0', 10) || 0; if (k.confere && k.certo !== v) { const d = k.confere(v); if (d) { k.aviso = d; k.certo = v; return desenha(); } } U.tec = null; k.ok(v); desenha(); },
     atualiza: () => { toast('Atualizando…'); V.aplica(); }, instalar: () => V.instala().then(() => desenha()), tentar: () => { toast('Tentando de novo…'); B.tentar(); }, 'abre-ligar': () => { U.lg = { link: '', cod: '', erro: '', indo: false }; abre('ligar', {}); }
   };
   const novaCaixa = (q, fim) => { return { inj: 0, ref: 0, tot: null, tirar: false, lote: q.s.lote_mp, arame: q.s.lote_arame, erro: '', fim: !!fim }; };
@@ -1209,7 +1316,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if ((U.tela === 'producao' || U.tela === 'encerrar') && !(U.maq && le(U.maq).quem) && !(U.m && U.m.tipo === 'resumo')) { U.tela = 'inicial'; U.m = null; hist.length = 0; memo.grava('maq', null); }
     const q = U.maq && ['producao', 'encerrar'].includes(U.tela) ? le(U.maq) : null; if (U.m && ['hora', 'passou', 'trocar', 'pausar', 'fim', 'caixa', 'chamar', 'conserto', 'borracha'].includes(U.m.tipo) && !(U.m.tipo === 'trocar' && U.m.passo === 'quem') && q && !q.s) U.m = null; if (q && q.s && q.conserto && !U.m && U.tela === 'producao') U.m = { tipo: 'conserto', obs: '', erro: '' }; if (U.m && U.m.tipo === 'conserto' && U.m.viu && q && !q.conserto) U.m = null; else if (U.m && U.m.tipo === 'conserto' && q && q.conserto) U.m.viu = true;
     r.dataset.tela = U.tela; const h = TELAS[U.tela](), ch = semRelogio(h); if (novo || ch !== ultima) { poe($('#tela'), h, novo); ultima = ch; }
-    const j = U.m ? JAN[U.m.tipo](U.m) : '', cj = semRelogio(j); if (cj !== ultimaJ) { poe($('#janela'), j, !ultimaJ); ultimaJ = cj; } const k = U.tec ? teclado() : ''; if (k !== ultimoK) { poe($('#teclado'), k); ultimoK = k; }
+    const j = U.m ? JAN[U.m.tipo](U.m) : '', cj = semRelogio(j); /* só entra deslizando quando abre: a cada tecla ela é refeita, e piscar no meio da digitação atrapalha */ if (cj !== ultimaJ) { $('#janela').toggleAttribute('data-abre', !ultimaJ); poe($('#janela'), j, !ultimaJ); ultimaJ = cj; } const k = U.tec ? teclado() : ''; if (k !== ultimoK) { $('#teclado').toggleAttribute('data-abre', !ultimoK); poe($('#teclado'), k); ultimoK = k; }
     const dono = U.tela === 'confirmar' ? U.operador && U.operador.turno_id : q && q.quem && q.quem.turno_id; $('#janela').className = $('#teclado').className = dono ? 't' + dono : ''; $('#janela').inert = !!U.tec; $('#tela').inert = !!(U.m || U.tec); preenche(); barra();
   }
   let minuto = 0;
@@ -1221,7 +1328,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   /* faixas do topo: só aparecem quando alguém precisa saber de alguma coisa */
   let ultimaF = '';
   function barra() {
-    const n = B.fila.length, f = (cl, i, tx, bt, ac) => `<div class="fx ${cl}">${ic(i)}<span>${tx}</span>${bt ? `<button data-ac="${ac}">${bt}</button>` : ''}</div>`, guard = n === 1 ? '<b>1 lançamento guardado aqui</b>, vai sozinho quando ela voltar.' : `<b>${int(n)} lançamentos guardados aqui</b>, vão sozinhos quando ela voltar.`;
+    const n = B.fila.length + B.fotos.length, f = (cl, i, tx, bt, ac) => `<div class="fx ${cl}">${ic(i)}<span>${tx}</span>${bt ? `<button data-ac="${ac}">${bt}</button>` : ''}</div>`, guard = n === 1 ? '<b>1 lançamento guardado aqui</b>, vai sozinho quando ela voltar.' : `<b>${int(n)} lançamentos guardados aqui</b>, vão sozinhos quando ela voltar.`;
     const h = (V.nova() || B.velho() ? f('nova', 'novo', B.velho() ? '<b>O terminal mudou.</b> Atualize para continuar apontando.' : '<b>Tem versão nova do terminal.</b> Leva uns segundos e nada se perde.', 'Atualizar', 'atualiza') : '')
       + (B.pronto && B.ligado === false ? f('ruim', 'elo', `<b>Este aparelho saiu da planilha.</b> ${B.motivo === 'codigo' ? 'O código dos tablets mudou.' : esc(B.motivo)}${n ? ` ${int(n)} para gravar.` : ''}`, 'Digitar código', 'abre-ligar') : B.pronto && B.semRede ? f('rede', 'nuvem', `Sem internet. ${n ? guard : 'Pode continuar: o que apontar fica guardado aqui.'}`) : B.pronto && B.erro ? f('ruim', 'alerta', `${esc(B.erro)}${n ? ` <b>${int(n)} guardados aqui.</b>` : ''}`, 'Tentar', 'tentar') : '')
       + (new Date().getTimezoneOffset() !== 180 ? f('ruim', 'relogio', '<b>O fuso horário deste aparelho está errado.</b> Ajuste para o horário de Brasília.') : '');
@@ -1244,14 +1351,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   /* o botão de voltar do tablet volta uma tela em vez de fechar o app no meio da produção */
   const poeVolta = () => { try { history.pushState({ vb: 1 }, ''); } catch (e) { /* sem histórico, o botão só fecha */ } }; let temVolta = false;
   document.addEventListener('click', () => { if (!temVolta) { temVolta = true; poeVolta(); } }, true);
-  addEventListener('popstate', () => { temVolta = false; if (!B.pronto) return; if (U.tec) AC['tec-fecha'](); else if (U.m) { if (!['resumo', 'conserto'].includes(U.m.tipo)) AC.fecha(); } else if (U.tela === 'admin' || U.tela === 'aovivo') AC['sai-vivo'](); else if (!['inicial', 'producao'].includes(U.tela)) AC.voltar(); });
+  addEventListener('popstate', () => { temVolta = false; if (!B.pronto) return; if (U.cam) U.cam(null); else if (U.tec) AC['tec-fecha'](); else if (U.m) { if (!['resumo', 'conserto'].includes(U.m.tipo)) AC.fecha(); } else if (U.tela === 'admin' || U.tela === 'aovivo') AC['sai-vivo'](); else if (!['inicial', 'producao'].includes(U.tela)) AC.voltar(); });
   /* com alguém produzindo, a tela não apaga: apagada, o aviso da hora não toca */
   let luz = null, pedindo = false; const mexeu = { t: Date.now() }; for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { mexeu.t = Date.now(); }, true);
-  async function acende() { const quer = !document.hidden && ((U.tela === 'producao' && U.maq && le(U.maq).quem && passou(le(U.maq).quem, B.agora()) < 120) || U.tela === 'aovivo' || U.tela === 'responsavel'); if (!quer) { if (luz) { luz.release().catch(() => {}); luz = null; } return; } if (luz || pedindo || !navigator.wakeLock) return; pedindo = true; try { luz = await navigator.wakeLock.request('screen'); luz.addEventListener('release', () => { luz = null; }); } catch (e) { luz = null; } pedindo = false; }
+  async function acende() { const quer = !document.hidden && ((U.tela === 'producao' && U.maq && le(U.maq).quem && passou(le(U.maq).quem, B.agora()) < 120) || U.tela === 'aovivo' || U.tela === 'responsavel' || U.tela === 'coleta'); if (!quer) { if (luz) { luz.release().catch(() => {}); luz = null; } return; } if (luz || pedindo || !navigator.wakeLock) return; pedindo = true; try { luz = await navigator.wakeLock.request('screen'); luz.addEventListener('release', () => { luz = null; }); } catch (e) { luz = null; } pedindo = false; }
   B.ritmo = () => ({ aovivo: 8000, responsavel: 7000, admin: 15000 }[U.tela] || (U.tela === 'producao' ? 15000 : Date.now() - mexeu.t > 10 * MIN ? 60000 : 20000));
   B.ouvir(() => desenha()); V.ouvir(() => desenha()); B.aoRecusar((x, e) => { if (!B.pronto || (U.m && U.m.tipo !== 'recusado') || U.tec) toast(e, 6000); else abre('recusado', { tx: e }); desenha(true); });
   desenha(); (() => { B.abrir(); const espera = setInterval(() => { if (!B.pronto) return; clearInterval(espera); const m = memo.le('maq'); if (m && B.maquinas().some(x => x.id === m) && le(m).quem && U.tela === 'inicial') { U.maq = m; U.tela = 'producao'; } desenha(true); tique(); if (memo.le('versao') && memo.le('versao') !== V.atual) toast('Terminal atualizado.'); memo.grava('versao', V.atual); }, 60); })(); setInterval(tique, 1000);
-  window.Terminal = { U, AC, TELAS, JAN, ENT, DES, le, desenha, vai, kit: { $, $$, T, esc, int, dec, kg, hm, hms, dur, hmin, p2, primeiro, hmd, nomeCurto, iniciais, plural, ic, logo, letra, cab, janela, erro, toast, avisa, abre, turnosDeAgora, minutoDe, ordem, operadores, borrachaDe, memo, cartao, tiraHoras, atrasoHora, ICONE, GRUPOS, INTERVALO, etiquetaQr: qr, audio: () => som, vivoMiolo, mediaChamados, passou, faltaEncerrar, esquecidos } };
+  window.Terminal = { U, AC, TELAS, JAN, ENT, DES, le, desenha, vai, kit: { $, $$, T, esc, int, dec, kg, hm, hms, dur, hmin, p2, primeiro, hmd, nomeCurto, iniciais, plural, ic, logo, letra, cab, janela, erro, toast, avisa, abre, abreTec, turnosDeAgora, minutoDe, ordem, operadores, borrachaDe, memo, cartao, tiraHoras, atrasoHora, ICONE, GRUPOS, INTERVALO, etiquetaQr: qr, audio: () => som, vivoMiolo, mediaChamados, passou, faltaEncerrar, esquecidos } };
 })();
 
 /* ===================== admin.js ===================== */
@@ -1264,7 +1371,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     painel: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 3v4.5"/>', tabela: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 10h18M3 15h18M9.5 4.5v15"/>', historico: '<path d="M4 12a8 8 0 108-8 8.3 8.3 0 00-6 2.6L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M12 8v4.4l3 1.8"/>', pessoas: '<circle cx="9" cy="8" r="3.6"/><path d="M2.5 20c.2-3.9 2.9-6.4 6.5-6.4s6.3 2.5 6.5 6.4"/><path d="M15.5 4.8a3.6 3.6 0 010 6.4M18 14.2c2.1.9 3.4 3 3.5 5.8"/>',
     ordem: '<rect x="5" y="4.5" width="14" height="16.5" rx="2.5"/><path d="M9 4.5V3h6v1.5M9 10.5h6M9 15h4"/>', ajustes: '<path d="M4 7h9M17.5 7H20M4 17h2.5M11 17h9"/><circle cx="15.2" cy="7" r="2.3"/><circle cx="8.8" cy="17" r="2.3"/>', baixar: '<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5"/><path d="M4.5 20h15"/>', copiar: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6.5A2.5 2.5 0 0013 4H6.5A2.5 2.5 0 004 6.5V13a2.5 2.5 0 002.5 2.5h2"/>', lixo: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>', som: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.5 4.5 0 010 6M18 6.5a8 8 0 010 11"/>', mudo: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>', fora: '<path d="M13.5 4.5H19.5V10.5"/><path d="M19.5 4.5L11 13"/><path d="M17.5 13.5V18a1.5 1.5 0 01-1.5 1.5H6A1.5 1.5 0 014.5 18V8A1.5 1.5 0 016 6.5h4.5"/>', aparelho: '<rect x="6" y="2.8" width="12" height="18.4" rx="2.4"/><path d="M10.8 18.2h2.4"/>'
   });
-  const A = U.adm = { sec: 'painel', refugo: 'motivo', resp: { ver: memo.le('resp') === 'maquinas' ? 'maquinas' : 'chamados', st: '', per: 'hoje', maq: '' }, som: memo.le('som') !== 'nao', f: { per: '7', de: '', ate: '', turno: '', maq: '', op: '' }, busca: '', st: 'aberta', cfg: 'maquinas' };
+  const A = U.adm = { sec: 'painel', refugo: 'motivo', resp: { ver: ['maquinas', 'parametros'].includes(memo.le('resp')) ? memo.le('resp') : 'chamados', st: '', per: 'hoje', maq: '' }, som: memo.le('som') !== 'nao', f: { per: '7', de: '', ate: '', turno: '', maq: '', op: '' }, busca: '', st: 'aberta', cfg: 'maquinas' };
   const LIMITE = 30, TETO = 1.2, soma = (l, f) => l.reduce((n, x) => n + (f(x) || 0), 0), maisUsado = l => { const c = {}; for (const x of l) c[x] = (c[x] || 0) + 1; return Object.keys(c).sort((a, b) => c[b] - c[a])[0]; };
   const opt = (v, tx, sel) => `<option value="${esc(v)}"${String(sel) === String(v) ? ' selected' : ''}>${esc(tx)}</option>`, chip = (ac, id, tx, sel, cl) => `<button class="fil${sel ? ' sel' : ''} ${cl || ''}" data-ac="${ac}" data-id="${esc(id)}" aria-pressed="${!!sel}">${tx}</button>`;
   const dm = d => { const x = new Date(d); return `${p2(x.getDate())}/${p2(x.getMonth() + 1)}`; }, curta = n => (/HORIZ/.test(n) ? 'Horizontal' : n.replace('INJETORA-', 'Injetora ')), iso = d => { const x = new Date(d); return `${x.getFullYear()}-${p2(x.getMonth() + 1)}-${p2(x.getDate())}`; }, deIso = v => { const [a, m, d] = v.split('-').map(Number); return a > 2000 && m && d ? new Date(a, m - 1, d).getTime() : null; };
@@ -1289,13 +1396,13 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   DES.espera = x => { const m = B.agora() - Number(x.dataset.de), c = 2 * Math.PI * 27, p = Math.min(1, m / (LIMITE * MIN)); x.parentNode.classList.toggle('tarde', m > LIMITE * MIN); return `<svg viewBox="0 0 64 64" aria-hidden="true"><circle class="es-leito" cx="32" cy="32" r="27"/><circle class="es-cheio" cx="32" cy="32" r="27" stroke-dasharray="${(p * c).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 32 32)"/></svg><b>${Math.max(1, Math.round(m / MIN)) < 100 ? Math.max(1, Math.round(m / MIN)) : dur(m)}</b>${m < 100 * MIN ? '<small>min</small>' : ''}`; };
   const relogio = de => `<span class="espera" data-d="espera" data-de="${de}"></span>`;
   const idMaq = nome => (B.maquinas().find(m => m.nome === nome) || {}).id, verMaq = nome => { const id = idMaq(nome); return id ? `<button class="bt" data-ac="maquina" data-id="${id}">Ver máquina</button>` : ''; };
-  /* o responsável tem duas visões, sempre a um toque uma da outra: quem está chamando e como está cada injetora */
+  /* o responsável tem três visões, sempre a um toque uma da outra: quem está chamando, como está cada injetora e a coleta de parâmetros */
   TELAS.responsavel = () => {
-    const t = B.agora(), F = A.resp, qs = B.maquinas().map(m => le(m.id)), ab = B.tabela('chamados').filter(c => c.status === 'pendente').length, tarde = qs.filter(q => K.atrasoHora(q)).length, prod = qs.filter(q => q.s && !q.conserto).length, quem = respAgora().map(r => `<span class="de-agora">${letra(r.turno_id)}${esc(primeiro(r.nome))}</span>`).join(''), media = K.mediaChamados(), maq = F.ver === 'maquinas';
+    const t = B.agora(), F = A.resp, qs = B.maquinas().map(m => le(m.id)), ab = B.tabela('chamados').filter(c => c.status === 'pendente').length, tarde = qs.filter(q => K.atrasoHora(q)).length, prod = qs.filter(q => q.s && !q.conserto).length, quem = respAgora().map(r => `<span class="de-agora">${letra(r.turno_id)}${esc(primeiro(r.nome))}</span>`).join(''), media = K.mediaChamados(), maq = F.ver === 'maquinas', col = F.ver === 'parametros', fc = K.coleta.faltam(qs);
     const aba = (k, i, n, tx, cl) => `<button class="rv${F.ver === k ? ' sel' : ''}${cl ? ' ' + cl : ''}" data-ac="resp-ver" data-id="${k}" aria-pressed="${F.ver === k}">${ic(i)}<span><b>${n}</b>${tx}</span></button>`;
     return `<section class="tela resp">${cab('Responsável', quem, 'voltar', `<div class="vivo-hora"><b data-v="hora">${hm(t)}</b><span>${media == null ? '' : `atende em ${dur(media)}, em média`}</span></div><button class="volta som" data-ac="resp-som" aria-label="${A.som ? 'Desligar' : 'Ligar'} o som de chamado novo" aria-pressed="${A.som}">${ic(A.som ? 'som' : 'mudo')}</button>`)}
-      <div class="resp-nav"><nav class="rvs" aria-label="O que ver">${aba('chamados', 'sino', 'Chamados', ab ? plural(ab, 'aberto', 'abertos') : 'nenhum aberto', ab ? 'tem' : '')}${aba('maquinas', 'pulso', 'Máquinas', tarde ? `${tarde} sem apontar` : `${prod} de ${qs.length} produzindo`, tarde ? 'cobra' : '')}</nav>${maq ? respFiltro(qs) : `<div class="filtros">${chip('resp-maq', '', 'Todas', !F.maq)}${B.maquinas().map(m => chip('resp-maq', m.nome, esc(curta(m.nome)), F.maq === m.nome)).join('')}</div>`}</div>
-      ${maq ? respMaquinas(qs) : respChamados(t, F, qs)}</section>`;
+      <div class="resp-nav"><nav class="rvs" aria-label="O que ver">${aba('chamados', 'sino', 'Chamados', ab ? plural(ab, 'aberto', 'abertos') : 'nenhum aberto', ab ? 'tem' : '')}${aba('maquinas', 'pulso', 'Máquinas', tarde ? `${tarde} sem apontar` : `${prod} de ${qs.length} produzindo`, tarde ? 'cobra' : '')}${aba('parametros', 'painelMaq', 'Parâmetros', fc ? (fc === 1 ? 'falta 1 injetora' : `faltam ${fc} injetoras`) : 'nada para coletar', fc ? 'pede' : '')}</nav>${col ? '' : maq ? respFiltro(qs) : `<div class="filtros">${chip('resp-maq', '', 'Todas', !F.maq)}${B.maquinas().map(m => chip('resp-maq', m.nome, esc(curta(m.nome)), F.maq === m.nome)).join('')}</div>`}</div>
+      ${col ? K.coleta.lista(qs) : maq ? respMaquinas(qs) : respChamados(t, F, qs)}</section>`;
   };
   function respChamados(t, F, todas) {
     const todos = B.tabela('chamados').filter(c => !F.maq || c.maquina === F.maq), ab = todos.filter(c => c.status === 'pendente').sort((a, b) => R.ms(a.criado_em) - R.ms(b.criado_em)), de = F.per === 'hoje' ? R.diaDaMaquina(t) + 360 * MIN : F.per === '7' ? t - 7 * DIA : 0;
@@ -1323,10 +1430,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const c = achaChamado(m.id); if (!c) return janela('Chamado', '<p class="sub">Este chamado não existe mais.</p>'); const feito = c.status !== 'pendente';
     const base = `<dl class="fatos"><div><dt>Injetora</dt><dd>${esc(c.maquina)}</dd></div><div><dt>Operador</dt><dd>${esc(c.operador || '–')}</dd></div><div><dt>Aberto às</dt><dd>${dm(R.ms(c.criado_em))} ${hm(R.ms(c.criado_em))}</dd></div>${feito ? `<div><dt>Resolvido às</dt><dd>${hm(R.ms(c.resolvido_em))}, em ${dur(R.ms(c.resolvido_em) - R.ms(c.criado_em))}</dd></div><div><dt>Quem resolveu</dt><dd>${esc(c.responsavel_resolveu || '–')}</dd></div>` : ''}</dl>${c.detalhe ? `<p class="nota">${ic('sino')}<span>${esc(c.detalhe)}</span></p>` : ''}`;
     if (feito) return janela(esc(c.motivo), `${base}${c.observacao_responsavel ? `<h3>O que foi feito</h3><p>${esc(c.observacao_responsavel)}</p>` : ''}<button class="bt grande" data-ac="fecha">Fechar</button>`);
-    return janela(esc(c.motivo), `${base}<h3>Quem está resolvendo?</h3><div class="escolhas">${B.tabela('responsaveis').length ? '' : '<p class="vazio">Nenhum encarregado no cadastro. Inclua no Admin, em Operadores.</p>'}${B.tabela('responsaveis').map(r => `<button class="escolha${m.quem === r.nome ? ' sel' : ''}" data-ac="resolver-quem" data-id="${esc(r.nome)}">${esc(r.nome)}<span>${esc((R.turnoPorId(r.turno_id) || {}).nome || '')}</span></button>`).join('')}</div><textarea id="obs" placeholder="O que foi feito? (opcional)">${esc(m.obs)}</textarea>${erro(m)}<button class="bt primario grande" data-ac="resolver-ok">${ic('certo')}Marcar como resolvido</button>`);
+    return janela(esc(c.motivo), `${base}<h3>Quem está resolvendo?</h3><div class="escolhas">${B.tabela('responsaveis').length ? '' : '<p class="vazio">Nenhum encarregado na lista. Marque no Admin, em Operadores.</p>'}${B.tabela('responsaveis').map(r => `<button class="escolha${m.quem === r.nome ? ' sel' : ''}" data-ac="resolver-quem" data-id="${esc(r.nome)}">${esc(r.nome)}<span>${esc((R.turnoPorId(r.turno_id) || {}).nome || '')}</span></button>`).join('')}</div><textarea id="obs" placeholder="O que foi feito? (opcional)">${esc(m.obs)}</textarea>${erro(m)}<button class="bt primario grande" data-ac="resolver-ok">${ic('certo')}Marcar como resolvido</button>`);
   };
   Object.assign(AC, {
-    'resp-ver': b => { A.resp.ver = b.dataset.id; memo.grava('resp', A.resp.ver === 'maquinas' ? 'maquinas' : null); desenha(true); }, 'resp-st': b => { A.resp.st = A.resp.st === b.dataset.id ? '' : b.dataset.id; desenha(); },
+    'resp-ver': b => { A.resp.ver = b.dataset.id; memo.grava('resp', A.resp.ver === 'chamados' ? null : A.resp.ver); desenha(true); }, 'resp-st': b => { A.resp.st = A.resp.st === b.dataset.id ? '' : b.dataset.id; desenha(); },
     'resp-maq': b => { A.resp.maq = b.dataset.id; desenha(); }, 'resp-per': b => { A.resp.per = b.dataset.id; desenha(); }, 'resp-som': () => { A.som = !A.som; memo.grava('som', A.som ? null : 'nao'); toast(A.som ? 'Som de chamado novo ligado.' : 'Som de chamado novo desligado.'); desenha(); },
     resolver: b => { const r = respAgora(); abre('resolver', { id: b.dataset.id, quem: r.length ? r[r.length - 1].nome : '', obs: '', erro: '' }); }, 'resolver-quem': b => { U.m.quem = b.dataset.id; U.m.erro = ''; desenha(); },
     async 'resolver-ok'() { const m = U.m; if (!m.quem && B.tabela('responsaveis').length) { m.erro = 'Escolha quem está resolvendo.'; return desenha(); } if (avisa(await B.from('chamados').update({ status: 'concluido', resolvido_em: R.iso(B.agora()), responsavel_resolveu: m.quem || 'Responsável', observacao_responsavel: m.obs.trim() || null }).eq('id', m.id))) return; U.m = null; toast('Chamado resolvido.'); desenha(); },
@@ -1397,7 +1504,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const L = linhas(), abertas = filtradas().filter(s => s.aberta).length, fe = filtradas().filter(s => s.esquecido), MAX = 200;
     return `${tit('Planilha', 'As linhas que o terminal grava na aba Controle de produção', `<div class="sec-bt">${B.planilha ? `<a class="bt" href="${esc(B.planilha)}" target="_blank" rel="noopener">${ic('fora')}Abrir a planilha</a>` : ''}<button class="bt" data-ac="copiar" ${L.length ? '' : 'disabled'}>${ic('copiar')}Copiar linhas</button><button class="bt primario" data-ac="baixar" ${L.length ? '' : 'disabled'}>${ic('baixar')}Baixar</button></div>`)}${filtro()}${buscando('historico_turnos', faixa()[0])}
       <p class="dica">${plural(L.length, 'linha', 'linhas')}${abertas ? `. ${plural(abertas, 'turno aberto entra', 'turnos abertos entram')} quando o operador encerrar` : ''}.${L.length > MAX ? ` Mostrando as ${MAX} mais novas; copiar e baixar levam todas.` : ''}</p>${fe.length ? `<p class="nota atencao">${ic('alerta')}<span>Já passou do horário e não encerrou: ${fe.map(s => `<b>${esc(s.operador)}</b>, ${esc(curta(s.maquina))}`).join('; ')}. Sem encerrar, a linha não entra.</span><button class="bt" data-ac="modo-resp">Resolver</button></p>` : ''}
-      ${L.length ? `<div class="rola pl" data-rola="pl"><table class="tb plan"><thead><tr>${R.COLUNAS.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${L.slice(0, MAX).map(({ s, l }) => `<tr class="t${s.turno}">${l.map((v, i) => (i ? `<td${typeof v === 'number' ? ' class="n"' : ''}>${v === '' ? '<span class="nada">–</span>' : esc(v)}</td>` : `<th>${letra(s.turno)}<span>${esc(v)}</span></th>`)).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="vazio">Nenhum turno encerrado nesse período. A linha entra quando o operador encerra o turno.</p>'}`;
+      ${L.length ? `<div class="rola pl" data-rola="pl"><table class="tb plan"><thead><tr>${R.COLUNAS.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${L.slice(0, MAX).map(({ s, l }) => `<tr class="t${s.turno}">${l.map((v, i) => (i ? `<td${typeof v === 'number' || i > 28 ? ` class="n${i > 28 && v !== '' ? ` pc-z z-${i === 29 ? X.zona(pctUm(s)) : zRef(s.pecas ? s.refugo / s.pecas * 100 : null)}` : ''}"` : ''}>${v === '' ? '<span class="nada">–</span>' : esc(v)}</td>` : `<th>${letra(s.turno)}<span>${esc(v)}</span></th>`)).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="vazio">Nenhum turno encerrado nesse período. A linha entra quando o operador encerra o turno.</p>'}`;
   };
   const csv = sep => [R.COLUNAS].concat(linhas().reverse().map(x => x.l)).map(l => l.map(v => { const t = String(v == null ? '' : v); return sep === '\t' ? t.replace(/[\t\n]/g, ' ') : /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(sep)).join('\r\n');
   Object.assign(AC, {
@@ -1422,12 +1529,53 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   };
   AC['ver-caixa'] = b => { const c = B.tabela('historico_caixas').find(x => x.id === b.dataset.id); if (c) abre('etiqueta', { d: { peca: c.peca, material: c.material, num: c.caixa_num, operador: c.operador, qtd: c.qtd_pecas - c.refugo, data: `${R.dma(R.ms(c.fechado_em))} ${hm(R.ms(c.fechado_em))}`, op: c.op, maquina: c.maquina, lote: c.lote_mp, arame: c.lote_arame } }); };
 
-  /* ---------- operadores e encarregados: a aba Equipe da planilha ---------- */
+  /* ---------- operadores e encarregados ----------
+     Com o RH ligado, a lista é a dele: quem é operador de injetora ou encarregado já entra marcado, os outros ficam embaixo, desmarcados.
+     Sem o RH, é o que estiver na aba Equipe da planilha. */
+  const rhHora = () => { const m = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d:\d\d)/.exec(B.rhEm()); if (!m) return ''; const t = new Date(+m[1], m[2] - 1, +m[3], +m[4].slice(0, 2), +m[4].slice(3)).getTime(); return { t, tx: R.meiaNoite(t) === R.meiaNoite(B.agora()) ? `hoje às ${m[4]}` : `${m[3]}/${m[2]} às ${m[4]}` }; };
   SEC.operadores = () => {
-    const h = new Date(R.diaDaMaquina(B.agora())), ini = new Date(h.getFullYear(), h.getMonth(), 1).getTime(), S = sessoes().filter(s => s.dia >= ini), f = A.busca.trim().toLowerCase(), onde = o => { for (const m of B.maquinas()) { const s = B.visao(m.id).producoes_ativas.find(x => x.operador_id === o.id); if (s) return s.situacao === 'rodando' ? `<em class="tag viva">${esc(m.nome)}</em>` : `<em class="tag pausa">Em ${R.turnoPorId(s.turno_id).refeicao}</em>`; } return ''; };
-    return `${tit('Operadores e encarregados', 'Com o turno, a carga horária e o desempenho do mês. A lista é a aba Equipe da planilha', `<button class="bt primario" data-ac="pes-nova">${ic('mais')}Nova pessoa</button>`)}${pelaMetade(x => !/^Ordem /.test(x))}${buscando('historico_turnos', inicioDoMes())}<label class="busca">${ic('lupa')}<input id="b-op" type="search" placeholder="Nome ou matrícula" autocomplete="off" data-in="busca" value="${esc(A.busca)}"></label>
-      <div class="tres-t">${R.TURNOS.map(x => { const ops = B.tabela('operadores').filter(o => o.turno_id === x.id && (!f || o.nome.toLowerCase().includes(f) || String(o.matricula || '').includes(f))).sort((a, b) => a.nome.localeCompare(b.nome)), en = B.tabela('responsaveis').filter(o => o.turno_id === x.id && (!f || o.nome.toLowerCase().includes(f))); return `<div class="bloco"><header class="h-cab">${letra(x.id)}<div><h2>${x.nome}</h2><span>${x.horario}, ${x.carga} por semana</span></div></header>${en.map(o => `<button class="pes" data-ac="pes-edita" data-tb="responsaveis" data-id="${esc(o.id)}"><span class="avatar en">${esc(iniciais(o.nome))}</span><span class="it-tx"><b>${esc(o.nome)}</b><span>Encarregado</span></span>${ic('lapis')}</button>`).join('')}${ops.map(o => { const p = pct(S.filter(s => s.operador === o.nome)); return `<button class="pes" data-ac="pes-edita" data-tb="operadores" data-id="${esc(o.id)}"><span class="avatar t${x.id}">${esc(iniciais(o.nome))}</span><span class="it-tx"><b>${esc(o.nome)}</b><span class="it-est">${onde(o) || `Matrícula ${esc(o.matricula || '–')}`}</span></span><strong><i class="bolinha z-${X.zona(p)}"></i>${pc(p)}</strong>${ic('lapis')}</button>`; }).join('') || (en.length ? '' : `<p class="vazio">${f ? 'Ninguém com esse nome.' : 'Ninguém neste turno ainda.'}</p>`)}</div>`; }).join('')}</div>`;
+    const S = sessoes().filter(s => s.dia >= inicioDoMes()), f = Ab.semAcento(A.busca), onde = o => { for (const m of B.maquinas()) { const s = B.visao(m.id).producoes_ativas.find(x => x.operador_id === o.id); if (s) return s.situacao === 'rodando' ? `<em class="tag viva">${esc(m.nome)}</em>` : `<em class="tag pausa">Em ${R.turnoPorId(s.turno_id).refeicao}</em>`; } return ''; };
+    const rh = B.tabela('rh'), porId = new Map(rh.map(p => [p.id, p])), acha = o => !f || Ab.semAcento(o.nome).includes(f) || String(o.matricula || '').includes(f) || Ab.semAcento(o.cargo || '').includes(f), h = rh.length && rhHora(), velha = h && B.agora() - h.t > 3 * 3600000;
+    const marca = (on, id, nome, ac) => `<button class="mk${on ? ' on' : ''}" data-ac="${ac || 'rh-marca'}" data-id="${esc(id)}" role="checkbox" aria-checked="${on}" aria-label="${esc(nome)} entra no terminal">${on ? ic('certo') : ''}</button>`;
+    const gente = (o, tb) => { const r = porId.get(o.id), p = tb === 'operadores' ? pct(S.filter(s => Ab.chaveDe(s.operador) === o.id)) : null, mat = `Matrícula ${esc(o.matricula || '–')}`, sub = tb === 'responsaveis' ? `Encarregado${r && r.funcao_rh !== 'responsaveis' ? `, no RH é ${esc(r.cargo || 'sem cargo')}` : ''}` : onde(o) || (r && r.funcao_rh !== 'operadores' ? `No RH é ${esc(r.cargo || 'sem cargo')}` : mat);
+      return `<div class="pes-l">${rh.length ? marca(true, o.id, o.nome, r ? 'rh-marca' : 'pes-tira') : ''}<button class="pes" data-ac="${r ? 'rh-edita' : 'pes-edita'}" data-tb="${tb}" data-id="${esc(o.id)}">${rh.length ? '' : `<span class="avatar ${tb === 'responsaveis' ? 'en' : 't' + o.turno_id}">${esc(iniciais(o.nome))}</span>`}<span class="it-tx"><b>${esc(o.nome)}</b><span class="it-est">${sub}${rh.length && !r ? '<em class="tag">fora do RH</em>' : ''}</span></span>${tb === 'operadores' ? `<strong><i class="bolinha z-${X.zona(p)}"></i>${pc(p)}</strong>` : ''}${ic('lapis')}</button></div>`; };
+    const fora = rh.filter(p => !p.entra && acha(p)).sort((a, b) => !!b.funcao_rh - !!a.funcao_rh || a.nome.localeCompare(b.nome)), dentro = rh.filter(p => p.entra).length;
+    const linhaFora = p => `<div class="pes-l">${marca(false, p.id, p.nome)}<button class="pes" data-ac="rh-marca" data-id="${esc(p.id)}"><span class="it-tx"><b>${esc(p.nome)}</b><span class="it-est">${esc([p.cargo || 'Sem cargo', p.setor, p.turno_rh].filter(Boolean).join(', '))}${p.funcao_rh && !p.turno_id ? '<em class="tag falta">falta o turno</em>' : ''}</span></span></button></div>`;
+    const topo = !rh.length ? `<div class="bloco rh-liga"><span class="rh-ic">${ic('elo', 'g')}</span><div><h2>Puxar do RH, direto do banco</h2><p>Quem você cadastrar no RH aparece aqui sozinho, já no turno certo. Quem sai de lá, sai daqui.</p></div><button class="bt primario" data-ac="rh-liga">Ligar com o RH</button></div>`
+      : `<p class="nota${velha ? ' atencao' : ''}">${ic(velha ? 'alerta' : 'elo')}<span><b>${plural(rh.length, 'pessoa', 'pessoas')} no RH, ${dentro} no terminal.</b> ${velha ? `A última lista chegou ${h.tx}. O RH deveria mandar a cada 30 minutos.` : `Lista de ${h.tx}. Muda sozinha quando o RH muda.`}</span><button class="bt" data-ac="rh-liga">Ligação</button></p>`;
+    return `${tit('Operadores e encarregados', rh.length ? 'Marcado entra no terminal, desmarcado não entra' : 'Com o turno, a carga horária e o desempenho do mês', `<button class="bt${rh.length ? '' : ' primario'}" data-ac="pes-nova">${ic('mais')}${rh.length ? 'Alguém fora do RH' : 'Nova pessoa'}</button>`)}${topo}${rh.length ? '' : pelaMetade(x => !/^Ordem /.test(x))}${buscando('historico_turnos', inicioDoMes())}<label class="busca">${ic('lupa')}<input id="b-op" type="search" placeholder="${rh.length ? 'Nome, matrícula ou cargo' : 'Nome ou matrícula'}" autocomplete="off" data-in="busca" value="${esc(A.busca)}"></label>
+      <div class="tres-t">${R.TURNOS.map(x => { const l = tb => B.tabela(tb).filter(o => o.turno_id === x.id && acha(Object.assign({ cargo: (porId.get(o.id) || {}).cargo }, o))).sort((a, b) => a.nome.localeCompare(b.nome)), en = l('responsaveis'), ops = l('operadores'); return `<div class="bloco"><header class="h-cab">${letra(x.id)}<div><h2>${x.nome}</h2><span>${x.horario}, ${x.carga} por semana</span></div></header>${en.map(o => gente(o, 'responsaveis')).join('')}${rh.length && !en.length && !f ? `<p class="dica">Sem encarregado neste turno. Marque alguém e escolha Encarregado.</p>` : ''}${ops.map(o => gente(o, 'operadores')).join('') || (en.length ? '' : `<p class="vazio">${f ? 'Ninguém com esse nome.' : 'Ninguém neste turno ainda.'}</p>`)}</div>`; }).join('')}</div>
+      ${rh.length ? `<div class="bloco"><h2>Não entram no terminal<span class="leg">${plural(fora.length, 'pessoa', 'pessoas')}</span></h2><div class="fora-l">${fora.map(linhaFora).join('') || `<p class="vazio">${f ? 'Ninguém com esse nome.' : 'Todo mundo do RH está marcado.'}</p>`}</div></div>` : ''}`;
   };
+  /* ligar no banco do RH: o comando sai pronto, com o endereço e a chave desta planilha */
+  JAN.rh = m => {
+    const rh = B.tabela('rh'), h = rh.length && rhHora(), chegou = rh.length && B.rhEm() !== m.antes;
+    if (m.erro) return janela('Ligar com o RH', `<p class="erro" role="alert">${esc(m.erro)}</p><button class="bt grande" data-ac="fecha">Fechar</button>`);
+    return janela('Ligar com o RH', `${chegou ? `<p class="nota certo">${ic('certo')}<span><b>Ligado. Chegaram ${plural(rh.length, 'pessoa', 'pessoas')}.</b> Daqui para a frente é automático.</span></p>` : rh.length ? `<p class="nota">${ic('elo')}<span>Já está ligado, com a lista de ${h.tx}. Só repita se trocou o endereço da planilha.</span></p>` : '<p class="sub">Faz uma vez só, no computador.</p>'}
+      <ol class="passos"><li><span>Copie o comando. Ele leva a chave desta planilha, então não mande para ninguém.</span><button class="bt${m.copiou ? '' : ' primario'}" data-ac="rh-copia" ${m.sql ? '' : 'disabled'}>${ic(m.copiou ? 'certo' : 'copiar')}${m.sql ? (m.copiou ? 'Copiado' : 'Copiar comando') : 'Preparando…'}</button></li>
+      <li><span>Abra o Supabase com a conta dona do RH, cole no SQL Editor e clique em <b>Run</b>.</span>${m.onde ? `<a class="bt${m.copiou && !chegou ? ' primario' : ''}" href="${esc(m.onde)}" target="_blank" rel="noopener">${ic('fora')}Abrir o SQL Editor</a>` : ''}</li>
+      <li><span>${chegou ? 'A lista chegou.' : 'Volte aqui. A lista chega em alguns segundos.'}</span>${chegou ? '' : `<em class="espera-rh">${ic('novo')}Esperando a lista</em>`}</li></ol><p class="dica">Vão só nome, matrícula, cargo, setor e turno de quem está ativo na Vitalbor. Nada no RH é alterado.</p><button class="bt${chegou ? ' primario' : ''} grande" data-ac="fecha">${chegou ? 'Ver a lista' : 'Fechar'}</button>`, { classe: 'larga' });
+  };
+  /* função de quem está no RH. O turno só se escolhe quando o RH não diz qual é */
+  JAN.rhpessoa = m => {
+    const p = B.tabela('rh').find(x => x.id === m.id); if (!p) return janela('Pessoa', '<p class="sub">Esta pessoa saiu da lista do RH.</p><button class="bt grande" data-ac="fecha">Fechar</button>');
+    return janela(esc(p.nome), `<p class="sub">No RH: ${esc([p.cargo || 'sem cargo', p.setor, p.turno_rh || 'sem turno'].filter(Boolean).join(', '))}${p.matricula ? `. Matrícula ${esc(p.matricula)}` : ''}.</p><h3>No terminal entra como</h3><div class="escolhas">${[['operadores', 'Operador', 'aponta na injetora'], ['responsaveis', 'Encarregado', 'atende os chamados']].map(([k, a, b]) => `<button class="escolha${m.tb === k ? ' sel' : ''}" data-ac="rh-funcao" data-id="${k}">${a}<span>${b}</span></button>`).join('')}</div>${p.turno_fixo ? `<p class="nota">${letra(p.turno_id)}<span>O turno vem do RH. Se mudar lá, muda aqui.</span></p>` : `<h3>Turno</h3><div class="escolhas">${R.TURNOS.map(x => `<button class="escolha${m.turno_id === x.id ? ' sel' : ''}" data-ac="rh-turno" data-id="${x.id}">${x.nome}<span>${x.horario}</span></button>`).join('')}</div>`}${erro(m)}<div class="par">${p.entra ? '<button class="bt grande" data-ac="rh-tira">Não entra</button>' : '<button class="bt grande" data-ac="fecha">Cancelar</button>'}<button class="bt primario grande" data-ac="rh-ok">${p.entra ? 'Salvar' : 'Entra no terminal'}</button></div>`);
+  };
+  const doRh = id => B.tabela('rh').find(x => x.id === id), ocupada = p => { const q = trabalhando(p.id); if (q) toast(`${primeiro(p.nome)} está com produção aberta na ${q.nome}. Encerre antes.`, 4500); return !!q; };
+  /* a escolha só é gravada quando é diferente do que o RH já diz; voltar atrás apaga a escolha */
+  async function escolhe(p, entra, tb, turno) {
+    const igual = entra === p.padrao && (!entra || tb === p.funcao_rh), mk = p.marca && B.tabela('marcas').find(x => x.id === p.marca), r = igual ? (mk ? await B.from('marcas').delete().eq('id', mk.id) : { error: null }) : null; if (r) return r;
+    const v = { nome: p.nome, matricula: p.matricula, do_rh: entra ? 'sim' : 'nao', funcao: entra && tb !== p.funcao_rh ? (tb === 'responsaveis' ? 'Encarregado' : 'Operador') : '', turno_id: entra && !p.turno_fixo ? turno : null }; return mk ? B.from('marcas').update(v).eq('id', mk.id) : B.from('marcas').insert(v);
+  }
+  Object.assign(AC, {
+    async 'rh-liga'() { const m = { sql: '', onde: '', copiou: false, antes: B.rhEm(), erro: '' }; abre('rh', m); const eu = U.m, r = await B.comandoRh(); if (U.m !== eu) return; if (r.erro) eu.erro = r.erro; else { eu.sql = r.sql; eu.onde = r.onde; } desenha(); },
+    async 'rh-copia'() { const m = U.m; try { await navigator.clipboard.writeText(m.sql); m.copiou = true; desenha(); toast('Comando copiado. Agora cole no SQL Editor do RH.'); } catch (e) { toast('O navegador não deixou copiar. Tente no computador, pelo Chrome.', 4500); } },
+    async 'rh-marca'(b) { const p = doRh(b.dataset.id); if (!p) return; if (p.entra) { if (ocupada(p)) return; if (avisa(await escolhe(p, false))) return; toast(`${primeiro(p.nome)} não entra mais no terminal.`); return desenha(); } if (p.padrao) { if (avisa(await escolhe(p, true, p.funcao_rh))) return; toast(`${primeiro(p.nome)} entra no ${R.turnoPorId(p.turno_id).nome}.`); return desenha(); } AC['rh-edita'](b); },
+    'rh-edita': b => { const p = doRh(b.dataset.id); if (p) abre('rhpessoa', { id: p.id, tb: p.tb, turno_id: p.turno_id, erro: '' }); }, 'rh-funcao': b => { U.m.tb = b.dataset.id; desenha(); }, 'rh-turno': b => { U.m.turno_id = Number(b.dataset.id); U.m.erro = ''; desenha(); },
+    async 'rh-ok'() { const m = U.m, p = doRh(m.id); if (!m.turno_id) { m.erro = 'Escolha o turno.'; return desenha(); } if (p.entra && m.tb !== p.tb && ocupada(p)) return; const r = await escolhe(p, true, m.tb, m.turno_id); if (r.error) { m.erro = r.error.message; return desenha(); } U.m = null; toast(`${primeiro(p.nome)} entra como ${m.tb === 'responsaveis' ? 'encarregado' : 'operador'} no ${R.turnoPorId(m.turno_id).nome}.`); desenha(); },
+    async 'rh-tira'() { const p = doRh(U.m.id); if (ocupada(p)) return; if (avisa(await escolhe(p, false))) return; U.m = null; toast(`${primeiro(p.nome)} não entra mais no terminal.`); desenha(); },
+    'pes-tira': b => { const o = B.tabela('operadores').concat(B.tabela('responsaveis')).find(x => x.id === b.dataset.id); if (!o) return; const tb = B.tabela('operadores').includes(o) ? 'operadores' : 'responsaveis'; U.m = { tipo: 'pessoa', id: o.id, nome: o.nome, tb, erro: '', v: { nome: o.nome, matricula: o.matricula || '', turno_id: o.turno_id, tb } }; AC['pes-apaga'](); }
+  });
   JAN.pessoa = m => { const v = m.v; return janela(m.id ? esc(m.nome) : 'Nova pessoa', `<div class="form uma"><label class="cp"><span>Nome, como aparece para escolher</span><input id="pes-nome" type="text" autocomplete="off" maxlength="60" data-in="pes" data-k="nome" value="${esc(v.nome)}"></label><label class="cp"><span>Matrícula (opcional)</span><input id="pes-mat" type="text" inputmode="numeric" autocomplete="off" maxlength="15" data-in="pes" data-k="matricula" value="${esc(v.matricula)}"></label></div><h3>Turno</h3><div class="escolhas">${R.TURNOS.map(x => `<button class="escolha${v.turno_id === x.id ? ' sel' : ''}" data-ac="pes-turno" data-id="${x.id}">${x.nome}<span>${x.horario}</span></button>`).join('')}</div><h3>Função</h3><div class="escolhas">${[['operadores', 'Operador', 'aponta na injetora'], ['responsaveis', 'Encarregado', 'atende os chamados']].map(([k, a, b]) => `<button class="escolha${v.tb === k ? ' sel' : ''}" data-ac="pes-funcao" data-id="${k}">${a}<span>${b}</span></button>`).join('')}</div>${erro(m)}<div class="par">${m.id ? '<button class="bt grande" data-ac="pes-apaga">Tirar da lista</button>' : '<button class="bt grande" data-ac="fecha">Cancelar</button>'}<button class="bt primario grande" data-ac="pes-ok">Salvar</button></div>`); };
   ENT.pes = (v, el) => { if (U.m && U.m.v) U.m.v[el.dataset.k] = v; };
   const trabalhando = id => B.maquinas().find(m => B.visao(m.id).producoes_ativas.some(s => s.operador_id === id));
@@ -1506,4 +1654,137 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const some = () => { alvo = null; dica.classList.remove('vis'); };
   document.addEventListener('pointermove', ev => { if (ev.pointerType === 'touch') return; const el = ev.target.closest && ev.target.closest('[data-dica]'); if (el) mostra(el, ev.clientX, ev.clientY); else if (alvo) some(); });
   document.addEventListener('focusin', ev => { const el = ev.target.closest('[data-dica]'); if (el && el.matches(':focus-visible')) { const r = el.getBoundingClientRect(); mostra(el, r.left, r.bottom - 10); } else some(); }); document.addEventListener('click', some, true); document.addEventListener('scroll', some, true);
+})();
+
+/* ===================== coleta.js ===================== */
+/* Coleta de parâmetros, na tela do Responsável. Substitui o formulário: os mesmos campos, na mesma ordem, uma linha na planilha por coleta.
+   Injetora, ferramenta, matéria-prima, cavidades, período e operador vêm da produção que está rodando. Os números a pessoa lê na máquina e digita:
+   a tela mostra o que era na última vez, mas não preenche sozinha, para a coleta não virar cópia da anterior. */
+(function () {
+  'use strict';
+  const B = window.Banco, R = window.Regras, P = window.Parametros, Ab = window.Abas, { U, AC, TELAS, JAN, ENT, le, desenha, vai, kit: K } = window.Terminal, MIN = R.MIN;
+  const { $, esc, int, dec, hm, hmd, primeiro, plural, ic, letra, cab, janela, erro, toast, abre, abreTec, turnosDeAgora, memo } = K, nBr = P.nBr;
+  Object.assign(K.T, { painelMaq: '<rect x="3.5" y="4" width="17" height="12.5" rx="2.5"/><path d="M7.5 12.5v-2M12 12.5V7.5M16.5 12.5v-3.5M9 20h6"/>', camera: '<path d="M4 7.5h3.2L9 5h6l1.8 2.5H20A1.5 1.5 0 0121.5 9v9A1.5 1.5 0 0120 19.5H4A1.5 1.5 0 012.5 18V9A1.5 1.5 0 014 7.5z"/><circle cx="12" cy="13" r="3.8"/>', imagem: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M4.5 17.5l5-4.5 3.5 3 2.5-2 4 3.5"/>' });
+
+  /* ---------- o que já foi coletado ---------- */
+  const coletas = id => (B.visao(id).parametros || []).slice().sort((a, b) => R.ms(a.coletado_em) - R.ms(b.coletado_em));
+  /* vale para a produção de agora: a mesma pessoa, ou o mesmo turno do mesmo dia na mesma ordem */
+  const feita = q => { const s = q.s; if (!s) return null; const dia = R.diaDoTurno(s.turno_id, s.trechos[0].i); return coletas(q.id).filter(p => p.sessao_id === s.id || (p.turno_id === s.turno_id && p.op === s.op && R.diaDoTurno(p.turno_id, R.ms(p.coletado_em)) === dia)).pop() || null; };
+  const falta = q => !!q.s && !q.conserto && !feita(q), faltam = qs => qs.filter(falta).length;
+  const antesDe = c => { const l = coletas(c.maq).filter(p => p.ferramenta === c.ferr); return l.filter(p => p.material === c.mat).pop() || l.pop() || null; };
+
+  /* ---------- rascunho: se a página recarregar no meio, os números não se perdem ---------- */
+  const chave = id => 'col-' + id, VALE = 3 * 60 * MIN;
+  function rascunho(id) { try { const r = JSON.parse(memo.le(chave(id)) || 'null'); return r && Date.now() - r.t < VALE && Object.keys(r.v || {}).length ? r : null; } catch (e) { return null; } }
+  const guarda = () => { const c = U.col; if (c) memo.grava(chave(c.maq), JSON.stringify(Object.assign({}, c, { foto: null, pede: '', t: Date.now() }))); };
+
+  /* ---------- lista das injetoras ---------- */
+  function lista(qs) {
+    const ordem = q => (falta(q) ? 0 : q.s ? 1 : 2), esperando = B.fotos.length;
+    return `<div class="cos" data-rola="cos">${esperando ? `<p class="nota${B.fotoErro ? ' atencao' : ''}">${ic(B.fotoErro ? 'alerta' : 'imagem')}<span><b>${plural(esperando, 'foto esperando', 'fotos esperando')} para subir.</b> ${B.fotoErro ? esc(B.fotoErro) : 'Vai sozinha, em segundo plano.'}</span></p>` : ''}
+      ${qs.slice().sort((a, b) => ordem(a) - ordem(b)).map(q => {
+        const s = q.s, f = feita(q), u = coletas(q.id).pop(), r = rascunho(q.id), st = falta(q) ? 'falta' : f ? 'feita' : 'nada', diz = st === 'falta' ? `Falta coletar${q.s.trechos.length > 1 || B.visao(q.id).producoes_ativas.length > 1 ? ` com ${esc(primeiro(s.operador))}` : ''}` : f ? `Coletado às ${hm(R.ms(f.coletado_em))}${f.quem ? `, por ${esc(primeiro(f.quem))}` : ''}` : q.conserto ? 'Em manutenção' : 'Ninguém produzindo';
+        return `<article class="co ${st}"><span class="co-ic">${ic(st === 'falta' ? 'painelMaq' : st === 'feita' ? 'certo' : 'desliga')}</span><div class="co-tx"><b>${esc(q.nome)}</b><strong>${diz}</strong><span>${s ? `${letra(s.turno_id)}${esc(s.peca)}, ${esc(s.material)}, ${plural(s.cavidades, 'cavidade', 'cavidades')}` : u ? `Última: ${esc(u.ferramenta)}, ${hmd(R.ms(u.coletado_em))}` : 'Nenhuma coleta ainda'}</span></div>
+          <div class="co-bt"><button class="bt${st === 'falta' ? ' primario' : ''}" data-ac="col-nova" data-id="${q.id}">${r ? `Continuar, ${Object.keys(r.v).length} de ${P.CAMPOS.length}` : st === 'feita' ? 'Coletar de novo' : 'Coletar'}</button>${u ? `<button class="bt" data-ac="col-ver" data-id="${q.id}">Ver ${coletas(q.id).length > 1 ? 'as últimas' : 'a última'}</button>` : ''}</div></article>`; }).join('')}</div>`;
+  }
+
+  /* ---------- a coleta ---------- */
+  function base(id) {
+    const q = le(id), s = q.s, t = turnosDeAgora(q.t).map(x => x.id), resp = B.tabela('responsaveis'), eu = memo.le('coletor'), daqui = resp.filter(r => t.includes(r.turno_id));
+    return { maq: id, sessao: s ? s.id : null, turno: s ? s.turno_id : t[t.length - 1] || 1, op: s ? s.op : '', operador: s ? s.operador : '', ferr: s ? s.peca : '', mat: s ? s.material : '', cav: s ? s.cavidades : 0, v: {}, analise: [], prot: '', bate: '', alterado: false, lib: '', obs: '', quem: resp.some(r => r.nome === eu) ? eu : daqui.length === 1 ? daqui[0].nome : '', foto: null, semFoto: false, pede: '' };
+  }
+  /* o que ainda falta, na ordem do formulário */
+  const PASSOS = [['base', c => c.ferr && c.mat && c.cav > 0]].concat(P.CAMPOS.map(k => [k.k, c => c.v[k.k] != null]), [['analise', c => c.analise.length], ['foto', c => c.foto || c.semFoto], ['lib', c => c.lib], ['prot', c => c.prot], ['bate', c => c.bate === 'sim'], ['quem', c => c.quem || !B.tabela('responsaveis').length]]);
+  const faltaEm = c => PASSOS.filter(([, f]) => !f(c)).map(x => x[0]);
+  const defeitos = () => [P.SEM_DEFEITO].concat(B.tabela('motivos').filter(m => m.categoria === 'refugo' && !['Sem Refugo', 'Outro'].includes(m.texto)).sort((a, b) => a.ordem - b.ordem).map(m => m.texto));
+  const escolha = (ac, l, sel) => `<div class="escolhas">${l.map(x => { const [id, tx, sub] = [].concat(x), on = [].concat(sel).includes(id); return `<button class="escolha${on ? ' sel' : ''}" data-ac="${ac}" data-id="${esc(id)}" aria-pressed="${on}">${esc(tx || id)}${sub ? `<span>${esc(sub)}</span>` : ''}</button>`; }).join('')}</div>`;
+  const parte = (c, id, tit, corpo) => `<div class="cp-b${c.pede === id ? ' pede' : ''}" data-passo="${id}"><h3>${tit}</h3>${corpo}</div>`;
+  TELAS.coleta = () => {
+    const c = U.col; if (!c) return TELAS.responsavel(); const q = le(c.maq), ant = antesDe(c), av = ant && ant.v, f = faltaEm(c), nums = P.CAMPOS.filter(k => c.v[k.k] == null).length, tu = R.turnoPorId(c.turno), o = c.op && K.ordem(c.op), ideal = o && o.kg_injetada > 0 && o.peca === c.ferr ? o.kg_injetada * 1000 : 0;
+    const casa = k => { const v = c.v[k.k], u = av ? av[k.k] : null, duv = v != null && P.duvida(k, v, c.v, av), sub = u == null ? (k.k === 'peso' && ideal ? `cadastro: ${int(ideal)} g` : '') : v == null ? `última: ${nBr(u)}` : v === u ? 'igual à última' : `antes: ${nBr(u)}`;
+      return `<button class="pr${v == null ? ' vz' : ''}${duv ? ' duv' : ''}${v != null && u != null && v !== u ? ' mudou' : ''}${c.pede === k.k ? ' pede' : ''}" data-ac="col-campo" data-id="${k.k}" data-passo="${k.k}"><span>${k.n ? k.n + '. ' : ''}${k.t}</span><b>${v == null ? '–' : esc(nBr(v))}${v != null && k.un ? `<small>${k.un}</small>` : ''}</b><em>${sub}</em></button>`; };
+    const foto = c.foto ? `<div class="ft"><img src="data:image/jpeg;base64,${c.foto}" alt="Foto das peças"><button class="bt" data-ac="col-foto">${ic('camera')}Tirar outra</button></div>` : `<button class="bt grande ft-nova" data-ac="col-foto">${ic('camera')}Tirar a foto das peças</button>${c.semFoto ? '<p class="dica">Vai sem foto.</p>' : c.pede === 'foto' ? '<button class="bt" data-ac="col-sem-foto">Salvar sem foto</button>' : ''}`;
+    const total = PASSOS.length, feitos = total - f.length, bt = !f.length ? 'Salvar coleta' : f[0] === 'base' ? 'Escolher a ferramenta' : nums === P.CAMPOS.length ? 'Preencher na ordem da máquina' : nums ? `Continuar, ${nums === 1 ? 'falta 1 valor' : `faltam ${nums} valores`}` : f.length === 1 ? 'Continuar, falta 1 item' : `Continuar, faltam ${f.length} itens`;
+    return `<section class="tela col-t t${c.turno}">${cab('Coleta de parâmetros', esc(q.nome), 'col-sai')}
+      <div class="rolagem" data-rola="col">
+        <button class="col-base${c.pede === 'base' ? ' pede' : ''}" data-ac="col-base" data-passo="base">${letra(c.turno)}<span><b>${c.ferr ? esc(c.ferr) : 'Qual ferramenta?'}</b><span>${c.ferr ? `${esc(c.mat || 'sem matéria-prima')}, ${plural(c.cav, 'cavidade', 'cavidades')}. ${P.PERIODO[tu.id]}${c.operador ? `, com ${esc(c.operador)}` : ''}` : 'Não tem ninguém produzindo nela agora'}</span></span>${ic('lapis')}</button>
+        <h2>Na tela da máquina</h2><div class="prs">${P.CAMPOS.filter(k => k.n).map(casa).join('')}</div>
+        <h2>Peças</h2><div class="prs um">${P.CAMPOS.filter(k => !k.n).map(casa).join('')}</div>
+        ${parte(c, 'analise', 'Análise de peças', escolha('col-analise', defeitos(), c.analise))}
+        ${parte(c, 'obs', 'Observação (opcional)', `<textarea id="col-obs" data-in="col-obs" maxlength="300" placeholder="Pino quebrado, cavidade travada…">${esc(c.obs)}</textarea>`)}
+        ${parte(c, 'foto', P.FOTO, foto)}
+        ${parte(c, 'lib', 'Liberado para produção?', escolha('col-lib', P.LIBERADO, c.lib))}
+        <h2>Molde</h2>
+        ${parte(c, 'prot', 'Proteção de molde', escolha('col-prot', P.PLACAS, c.prot))}
+        ${c.prot ? parte(c, 'bate', `19. Os parâmetros batem com a imagem do molde ${P.molde(c.prot)}?`, c.bate === 'nao' ? `<p class="nota atencao">${ic('alerta')}<span>Faça as alterações na máquina e toque quando terminar.</span><button class="bt" data-ac="col-alterou">Já alterei</button></p>` : escolha('col-bate', [['sim', 'Sim'], ['nao', 'Não']], c.bate) + (c.alterado ? '<p class="dica">Alterado na máquina antes de liberar.</p>' : '')) : ''}
+        ${B.tabela('responsaveis').length ? parte(c, 'quem', 'Quem está coletando?', escolha('col-quem', B.tabela('responsaveis').slice().sort((a, b) => a.turno_id - b.turno_id || a.nome.localeCompare(b.nome)).map(r => [r.nome, r.nome, (R.turnoPorId(r.turno_id) || {}).nome]), c.quem)) : ''}
+      </div>
+      <footer class="pe col-pe"><span class="col-n"><i style="--p:${Math.round(feitos / total * 100)}%"></i><span>${feitos} de ${total}</span></span><button class="bt primario grande" data-ac="col-segue">${bt}</button></footer></section>`;
+  };
+  /* leva a pessoa até o que falta. Número abre o teclado; o resto aparece na tela, marcado */
+  function mostra(id) { const c = U.col; c.pede = id; desenha(); const e = $(`[data-passo="${id}"]`); if (e) e.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  const campo = id => P.CAMPOS.find(k => k.k === id);
+  function abreCampo(k, emOrdem) {
+    const c = U.col, ant = antesDe(c), u = ant ? ant.v[k.k] : null, i = P.CAMPOS.indexOf(k), o = c.op && K.ordem(c.op); c.pede = '';
+    abreTec({ tit: `${k.n ? k.n + '. ' : ''}${k.t}`, passo: `${i + 1} de ${P.CAMPOS.length}`, classe: 'col-tec t' + c.turno, op: k.op, ult: u == null ? null : u, dec: k.dec, un: k.un, max: 6, obriga: true, dica: k.k === 'peso' ? `${c.cav > 1 ? `As ${c.cav} peças da injetada, com a rebarba.` : 'A injetada inteira, com a rebarba.'}${o && o.kg_injetada > 0 && o.peca === c.ferr ? ` Pelo cadastro da ordem seriam ${int(o.kg_injetada * 1000)} g.` : ''}` : '', confere: v => P.duvida(k, v, c.v, ant && ant.v), ok: v => { if (U.col !== c) return; c.v[k.k] = v; guarda(); if (!emOrdem) return; const p = P.CAMPOS.slice(i + 1).concat(P.CAMPOS.slice(0, i)).find(x => c.v[x.k] == null); if (p) abreCampo(p, true); else setTimeout(() => segue(), 0); } });
+  }
+  function segue() { const c = U.col; if (!c) return; const f = faltaEm(c)[0]; if (!f) return; if (f === 'base') return abreBase(); const k = campo(f); return k ? abreCampo(k, true) : mostra(f); }
+  const muda = f => b => { const c = U.col; if (!c) return; f(c, b && b.dataset.id); c.pede = ''; guarda(); desenha(); };
+  Object.assign(AC, {
+    'col-nova': b => { const n = base(b.dataset.id), r = rascunho(b.dataset.id); U.col = r && r.sessao === n.sessao ? Object.assign(n, r, { foto: null, pede: '' }) : n; vai('coleta'); if (!U.col.ferr) abreBase(); },
+    'col-sai': () => { const c = U.col, tem = c && (Object.keys(c.v).length || c.foto); AC.voltar(); if (tem) toast('Ficou guardado. É só tocar em Continuar.'); },
+    'col-campo': b => { const k = campo(b.dataset.id); abreCampo(k, U.col.v[k.k] == null); },
+    'col-segue': () => { if (faltaEm(U.col).length) return segue(); return salva(); },
+    'col-analise': muda((c, id) => { c.analise = id === P.SEM_DEFEITO ? (c.analise.includes(id) ? [] : [id]) : c.analise.includes(id) ? c.analise.filter(x => x !== id) : c.analise.filter(x => x !== P.SEM_DEFEITO).concat(id); }),
+    'col-lib': muda((c, id) => { c.lib = id; }), 'col-prot': muda((c, id) => { if (c.prot !== id) { c.bate = ''; c.alterado = false; } c.prot = id; }), 'col-bate': muda((c, id) => { c.bate = id; if (id === 'nao') c.alterado = false; }), 'col-alterou': muda(c => { c.alterado = true; c.bate = 'sim'; }), 'col-quem': muda((c, id) => { c.quem = id; memo.grava('coletor', id); }), 'col-sem-foto': muda(c => { c.semFoto = true; }),
+    async 'col-foto'() { const c = U.col, f = await fotografa(); if (!f || U.col !== c) return; c.foto = f; c.semFoto = false; c.pede = ''; desenha(); },
+    'col-base': () => abreBase(), 'col-base-ferr': b => { U.m.ferr = b.dataset.id; U.m.erro = ''; desenha(); }, 'col-base-cav': b => { U.m.cav = Math.max(1, Math.min(99, U.m.cav + Number(b.dataset.id))); desenha(); },
+    'col-base-ok': () => { const m = U.m, c = U.col, f = m.ferr.trim().replace(/\s+/g, ' '); if (!f) { m.erro = 'Escreva ou escolha a ferramenta.'; return desenha(); } if (!m.mat) { m.erro = 'Escolha a matéria-prima.'; return desenha(); } Object.assign(c, { ferr: f, mat: m.mat, cav: m.cav || 1, pede: '' }); U.m = null; guarda(); desenha(); },
+    'col-ver': b => abre('coletas', { id: b.dataset.id, ver: null, foto: null }), 'col-qual': b => { U.m.ver = b.dataset.id; U.m.foto = null; desenha(); },
+    async 'col-abre-foto'(b) { const m = U.m; m.foto = { indo: true }; desenha(); const r = await B.verFoto(b.dataset.id); if (U.m !== m) return; m.foto = r; desenha(); }
+  });
+  ENT['col-obs'] = v => { if (U.col) { U.col.obs = v; guarda(); } }; ENT['col-ferr'] = v => { if (U.m) U.m.ferr = v; }; ENT['col-mat'] = v => { if (U.m) { U.m.mat = v; U.m.erro = ''; desenha(); } };
+  /* ferramenta, matéria-prima e cavidades vêm da ordem. Dá para trocar quando o nome da ferramenta é outro ou a máquina está sem ordem */
+  function abreBase() { const c = U.col; abre('colbase', { ferr: c.ferr, mat: c.mat, cav: c.cav || 1, erro: '' }); }
+  JAN.colbase = m => {
+    const c = U.col, usadas = [...new Set((c.op ? [K.ordem(c.op)].filter(Boolean).map(o => o.peca) : []).concat(coletas(c.maq).map(p => p.ferramenta).reverse(), B.tabela('ordens_producao').filter(o => o.status === 'aberta').map(o => o.peca)))].slice(0, 10), mats = B.tabela('materiais').map(x => x.nome); if (m.mat && !mats.includes(m.mat)) mats.unshift(m.mat);
+    return janela('O que está na máquina', `<div class="form uma"><label class="cp"><span>Ferramenta</span><input id="col-ferr" type="text" autocomplete="off" maxlength="60" data-in="col-ferr" value="${esc(m.ferr)}"></label></div>${usadas.length ? escolha('col-base-ferr', usadas, m.ferr) : ''}<div class="form uma"><label class="cp"><span>Matéria-prima</span><select id="col-mat" data-ch="col-mat"><option value="">Escolha</option>${mats.map(x => `<option${x === m.mat ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label></div><h3>2. Nº de cavidades</h3><div class="mm"><button class="bt" data-ac="col-base-cav" data-id="-1" aria-label="Uma a menos">−</button><b>${m.cav}</b><button class="bt" data-ac="col-base-cav" data-id="1" aria-label="Uma a mais">+</button></div>${erro(m)}<button class="bt primario grande" data-ac="col-base-ok">Pronto</button>`, { classe: 't' + c.turno });
+  };
+  async function salva() {
+    const c = U.col, q = le(c.maq), t = B.agora(), id = B.novoId(), quando = R.iso(t), r = await B.from('parametros').insert({ id, maquina: q.nome, coletado_em: quando, turno_id: c.turno, periodo: P.PERIODO[c.turno], sessao_id: c.sessao, op: c.op, operador: c.operador, ferramenta: c.ferr, material: c.mat, cavidades: c.cav, v: c.v, analise: c.analise, obs: c.obs.trim(), liberado: c.lib, protecao: c.prot, alterado: c.alterado, quem: c.quem, foto: c.foto ? 1 : 0 });
+    if (r.error) return toast(r.error.message, 5000);
+    if (c.foto) B.guardaFoto({ id, aba: Ab.ABAS.parametros.nome, coluna: Ab.ABAS.parametros.foto, nome: `${q.nome}, ${c.ferr}, ${R.dma(t)} ${hm(t)}`, dados: c.foto });
+    memo.grava(chave(c.maq), null); U.col = null; AC.voltar(); toast(`Coleta da ${q.nome} salva.`);
+  }
+
+  /* ---------- as últimas coletas de uma injetora ---------- */
+  JAN.coletas = m => {
+    const l = coletas(m.id).reverse(), p = l.find(x => x.id === m.ver) || l[0], nome = B.visao(m.id).maquina; if (!p) return janela(esc(nome), '<p class="sub">Nenhuma coleta ainda.</p>'); const a = l.slice(l.indexOf(p) + 1).find(x => x.ferramenta === p.ferramenta && x.material === p.material), f = m.foto;
+    const lin = (tx, v, u) => `<div class="${u != null && u !== '' && u !== v ? 'mudou' : ''}"><dt>${tx}</dt><dd>${v === '' || v == null ? '–' : esc(nBr(v))}${u != null && u !== '' && u !== v ? `<small>antes ${esc(nBr(u))}</small>` : ''}</dd></div>`;
+    return janela(esc(nome), `${l.length > 1 ? `<div class="filtros">${l.slice(0, 12).map(x => `<button class="fil${x === p ? ' sel' : ''}" data-ac="col-qual" data-id="${esc(x.id)}">${hmd(R.ms(x.coletado_em))}</button>`).join('')}</div>` : ''}<p class="sub"><b>${esc(p.ferramenta)}</b>, ${esc(p.material)}, ${plural(p.cavidades, 'cavidade', 'cavidades')}. Coletado às ${hmd(R.ms(p.coletado_em))}${p.quem ? ` por ${esc(p.quem)}` : ''}${p.operador ? `, com ${esc(p.operador)} na máquina` : ''}.</p>
+      <dl class="cl">${P.CAMPOS.map(k => lin(`${k.n ? k.n + '. ' : ''}${k.t}`, p.v[k.k] == null ? '' : p.v[k.k], a ? a.v[k.k] : null)).join('')}${lin('Análise de peças', p.analise.join(', '))}${lin('Liberado para produção?', p.liberado)}${lin('Proteção de molde', p.protecao)}${p.obs ? lin('Observação', p.obs) : ''}</dl>
+      ${f && f.url ? `<img class="ft-ver" src="${esc(f.url)}" alt="Foto das peças">` : f && f.erro ? `<p class="nota">${ic('imagem')}<span>${esc(f.erro)}</span></p>` : p.foto ? `<button class="bt grande" data-ac="col-abre-foto" data-id="${esc(p.id)}" ${f ? 'disabled' : ''}>${ic('imagem')}${f ? 'Buscando a foto…' : 'Ver a foto'}</button>` : ''}<button class="bt grande" data-ac="fecha">Fechar</button>`, { classe: 'larga' });
+  };
+
+  /* ---------- câmera ----------
+     Abre dentro do app: em tablet simples, sair para o aplicativo da câmera faz o Chrome fechar a página e a coleta voltaria do começo.
+     Sem câmera, ou sem permissão, dá para escolher um arquivo. A foto sai com até 1 milhão de pontos, que é o que a planilha aceita na célula */
+  const PONTOS = 1e6;
+  function reduz(fonte, w, h) { const k = Math.min(1, Math.sqrt(PONTOS / (w * h))), c = document.createElement('canvas'); c.width = Math.floor(w * k); c.height = Math.floor(h * k); c.getContext('2d').drawImage(fonte, 0, 0, c.width, c.height); for (const q of [0.82, 0.65, 0.5]) { const u = c.toDataURL('image/jpeg', q); if (u.length < 480000 || q === 0.5) return u.slice(u.indexOf(',') + 1); } return null; }
+  function fotografa() {
+    return new Promise(ok => {
+      const d = document.createElement('div'); d.className = 'cam'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Câmera'); let fluxo = null, fechou = false;
+      d.innerHTML = `<video playsinline muted autoplay></video><p class="cam-tx">Abrindo a câmera…</p><input type="file" accept="image/*" capture="environment" hidden><div class="cam-pe"><button class="bt" data-cam="fecha">Cancelar</button><button class="cam-tira" data-cam="tira" aria-label="Tirar a foto" disabled></button><button class="bt" data-cam="arquivo">Escolher foto</button></div>`;
+      const v = d.querySelector('video'), tx = d.querySelector('.cam-tx'), bt = d.querySelector('.cam-tira'), arq = d.querySelector('input');
+      const fim = r => { if (fechou) return; fechou = true; if (fluxo) fluxo.getTracks().forEach(t => t.stop()); d.remove(); U.cam = null; ok(r); }; U.cam = fim;
+      const diz = t => { tx.textContent = t; tx.hidden = !t; };
+      d.addEventListener('click', ev => { const a = ev.target.closest('[data-cam]'); if (!a) return; const k = a.dataset.cam; if (k === 'fecha') return fim(null); if (k === 'arquivo') return arq.click(); if (v.videoWidth) fim(reduz(v, v.videoWidth, v.videoHeight)); });
+      arq.addEventListener('change', async () => { const f = arq.files[0]; if (!f) return; try { const b = await createImageBitmap(f, { imageOrientation: 'from-image' }); fim(reduz(b, b.width, b.height)); } catch (e) { diz('Esse arquivo não é uma foto que eu consiga abrir. Escolha outro.'); } });
+      document.body.appendChild(d);
+      const sem = 'A câmera não abriu. Toque em Escolher foto para usar a câmera do aparelho ou uma foto já tirada.'; if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return diz(sem);
+      navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1600 }, height: { ideal: 1200 } } }).then(s => { if (fechou) return s.getTracks().forEach(t => t.stop()); fluxo = s; v.srcObject = s; v.addEventListener('playing', () => { bt.disabled = false; diz(''); }, { once: true }); v.play().catch(() => {}); }, e => diz(e && e.name === 'NotAllowedError' ? 'O Chrome está sem permissão para a câmera. Libere no cadeado do endereço, ou toque em Escolher foto.' : sem));
+    });
+  }
+  document.addEventListener('keydown', ev => { if (U.cam && ev.key === 'Escape') { ev.stopImmediatePropagation(); U.cam(null); } }, true);
+  K.coleta = { lista, faltam, coletas, feita };
 })();

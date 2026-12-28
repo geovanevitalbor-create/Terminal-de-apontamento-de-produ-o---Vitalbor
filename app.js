@@ -216,7 +216,7 @@
   }
   /* o que foi pesado por último nesta injetora, por quem parou ou encerrou */
   function sobraNaMaquina(e) {
-    const l = e.producoes_ativas.flatMap(p => p.borracha).concat(e.historico_turnos.map(h => ({ t: ms(h.finalizado_em), tipo: 'sobrou', kg: h.peso_sobra_mp }))).filter(b => b.tipo === 'sobrou').sort((a, b) => a.t - b.t); return l.length ? l[l.length - 1].kg : null;
+    const l = e.producoes_ativas.flatMap(p => p.borracha).concat(e.historico_turnos.concat(...(e.mexidas || []).map(m => (m.linhas && m.linhas.historico_turnos) || [])).map(h => ({ t: ms(h.finalizado_em), tipo: 'sobrou', kg: h.peso_sobra_mp }))).filter(b => b.tipo === 'sobrou').sort((a, b) => a.t - b.t); return l.length ? l[l.length - 1].kg : null;
   }
 
   /* ---------- como a injetora passou o dia ----------
@@ -251,15 +251,86 @@
     return null;
   }
   /* ---------- correção ----------
-     Quem fez, o turno ou a meta estavam errados. A produção muda junto com tudo o que foi lançado nela: hora a hora, caixas, pausas, manutenção e chamados.
+     Quem fez, o turno, a meta ou a ordem estavam errados. A produção muda junto com tudo o que foi lançado nela: hora a hora, caixas, pausas, manutenção e chamados.
      O tempo que valeu não muda: foi contado na hora, com a pausa do café daquele turno. */
   const filhos = (e, id) => [].concat(...['apontamentos_hora', 'historico_caixas', 'pausas_jantar', 'manutencoes_maquina', 'paradas_maquina', 'chamados'].map(tb => (e[tb] || []).filter(x => x.sessao_id === id)));
   function corrige(x, l, v) {
     const i = x.trechos && x.trechos[0], tu = v.turno_id && v.turno_id !== x.turno_id ? turnoPorId(v.turno_id) : null, dia = tu && i ? diaDoTurno(tu.id, Array.isArray(i) ? i[0] : i.i) : null;
-    if (v.operador) x.operador_id = v.operador_id; if (tu) { x.turno_id = tu.id; if (x.finalizado_em) { x.turno_planilha = tu.planilha; x.turno_min = doTurnoNaMaquina(tu.id); } } if (v.meta_hora > 0) x.meta_hora = v.meta_hora;
-    for (const f of [x].concat(l)) { if (v.operador) f.operador = v.operador; if (tu) { f.turno = tu.nome; if (dia && f.dia) f.dia = dia; } if (v.meta_hora > 0 && (f.desde_em || f.fechado_em)) f.meta_hora = v.meta_hora; }
+    if (v.operador) x.operador_id = v.operador_id; if (tu) { x.turno_id = tu.id; if (x.finalizado_em) { x.turno_planilha = tu.planilha; x.turno_min = doTurnoNaMaquina(tu.id); } } if (v.meta_hora > 0) x.meta_hora = v.meta_hora; if (v.ordem && x.op_id) x.op_id = v.ordem.op_id;
+    for (const f of [x].concat(l)) { if (v.ordem) for (const k of ['op', 'peca', 'material']) if (k in f) f[k] = v.ordem[k]; if (v.operador) f.operador = v.operador; if (tu) { f.turno = tu.nome; if (dia && f.dia) f.dia = dia; } if (v.meta_hora > 0 && (f.desde_em || f.fechado_em)) f.meta_hora = v.meta_hora; }
     return x;
   }
+  /* o que a máquina parou no turno: manutenção e pausas. As duas vão juntas nas colunas de parada, do primeiro momento parado até a última volta */
+  function resumoParado(e, s, fim) {
+    const cons = e.manutencoes_maquina.filter(m => s.trechos.some(x => ms(m.iniciado_em) < x.f && (m.finalizado_em ? ms(m.finalizado_em) : fim) > x.i)), minhas = e.paradas_maquina.filter(p => p.sessao_id === s.id && ms(p.finalizado_em) - ms(p.iniciado_em) >= MIN), parou = cons.concat(minhas), volta = parou.map(p => p.finalizado_em);
+    return { manutencao_ms: tempoConserto(e, s, fim), parada_ms: tempoParada(e, s, fim), paradas: porMotivo(minhas, fim), parada_inicio: parou.length ? iso(Math.min(...parou.map(p => ms(p.iniciado_em)))) : null, parada_fim: parou.length && volta.every(Boolean) ? iso(Math.max(...volta.map(ms))) : null };
+  }
+
+  /* ---------- mudar e apagar o que já foi lançado ----------
+     Quem pede é o Admin, ou alguém que mexeu direto na linha da planilha. O turno encerrado guarda a soma do que foi lançado nele, então acompanha pela
+     diferença: assim funciona até quando o hora a hora dele não está mais aqui. */
+  const encerrado = (e, id) => e.historico_turnos.find(h => h.id === id) || null, comoSessao = h => ({ id: h.id, turno_id: h.turno_id, situacao: 'encerrada', trechos: (h.trechos || []).map(([i, f]) => ({ i, f })) });
+  function acertaTurno(h, motivo) {
+    h.total_produzido = Math.max(0, h.qtd_pecas - h.refugo); if (!h.refugo) { h.motivo_refugo = 'Sem Refugo'; h.motivo_refugo_detalhe = ''; } else if (!h.motivo_refugo || h.motivo_refugo === 'Sem Refugo') { h.motivo_refugo = 'Outro'; h.motivo_refugo_detalhe = motivo || 'Não informado'; }
+  }
+  function somaNoTurno(e, id, d, motivo) { const h = encerrado(e, id); if (!h) return; h.injetadas += d.inj || 0; h.refugo += d.ref || 0; h.qtd_pecas += d.pecas || 0; h.duracao_ms = Math.max(0, (h.duracao_ms || 0) + (d.ms || 0)); acertaTurno(h, motivo); }
+  /* manutenção não conta na meta: mudou a hora dela, o tempo que valeu de cada apontamento por cima dela é contado de novo */
+  function refazTempos(e, a, b) {
+    for (const x of e.apontamentos_hora) {
+      const i = ms(x.desde_em), f = ms(x.registrado_em), s = sessao(e, x.sessao_id), h = s ? null : encerrado(e, x.sessao_id); if (f <= a || i >= b || (!s && !h)) continue;
+      const novo = Math.max(0, tempoUtil(e, s || comoSessao(h), i, f)); if (h) h.duracao_ms = Math.max(0, (h.duracao_ms || 0) + novo - x.duracao_ms); x.duracao_ms = novo;
+    }
+    for (const h of e.historico_turnos) if ((h.trechos || []).some(([i, f]) => i < b && f > a)) refazParadas(e, h);
+  }
+  const refazParadas = (e, h) => { if (h) Object.assign(h, resumoParado(e, comoSessao(h), ms(h.finalizado_em))); };
+  /* a diferença do turno entra no último apontamento. Para tirar, vai do último para trás, sem deixar nenhum abaixo de zero */
+  function espalha(l, dif, tem, poe) { if (dif > 0) { if (l.length) poe(l[l.length - 1], dif); return; } for (let i = l.length - 1; i >= 0 && dif < 0; i--) { const n = Math.min(Math.max(0, tem(l[i])), -dif); if (n) poe(l[i], -n); dif += n; } }
+  const inteiroBom = (n, era) => Number.isInteger(n) && (n >= 0 || n === era);
+  const MUDA = {
+    apontamentos_hora(e, a, n) {
+      const inj = n.injetadas == null ? a.injetadas : n.injetadas, ref = n.refugo == null ? a.refugo : n.refugo, cav = n.cavidades == null ? a.cavidades : n.cavidades; if (!inteiroBom(inj, a.injetadas) || !inteiroBom(ref, a.refugo) || !(cav > 0)) return nega('conta', 'Injetadas, refugo e cavidades precisam ser números inteiros.');
+      const pecas = n.qtd_pecas != null ? n.qtd_pecas : cav !== a.cavidades ? inj * cav : a.qtd_pecas + (inj - a.injetadas) * cav; if (!inteiroBom(pecas, a.qtd_pecas)) return nega('conta', 'As peças precisam ser um número inteiro.'); if (ref > Math.max(0, pecas) && (ref !== a.refugo || pecas !== a.qtd_pecas)) return nega('conta', `Refugo maior que a produção: são ${Math.max(0, pecas)} peças.`);
+      if (n.motivo != null) a.motivo = n.motivo; somaNoTurno(e, a.sessao_id, { inj: inj - a.injetadas, ref: ref - a.refugo, pecas: pecas - a.qtd_pecas }, a.motivo); Object.assign(a, { injetadas: inj, refugo: ref, cavidades: cav, qtd_pecas: pecas });
+    },
+    historico_turnos(e, h, n) {
+      const inj = n.injetadas == null ? h.injetadas : n.injetadas, ref = n.refugo == null ? h.refugo : n.refugo, cav = n.cavidades == null ? h.cavidades : n.cavidades, meus = e.apontamentos_hora.filter(a => a.sessao_id === h.id); if (!inteiroBom(inj, h.injetadas) || !inteiroBom(ref, h.refugo) || !(cav > 0)) return nega('conta', 'Injetadas, refugo e cavidades precisam ser números inteiros.');
+      const cavDe = a => (a.cavidades === h.cavidades ? cav : a.cavidades), novas = meus.map(a => ({ a, inj: a.injetadas, ref: a.refugo, cav: cavDe(a), pecas: cavDe(a) === a.cavidades ? a.qtd_pecas : a.injetadas * cavDe(a) }));
+      espalha(novas, inj - h.injetadas, x => x.inj, (x, d) => { x.inj += d; x.pecas += d * x.cav; }); let pecas = novas.length ? h.qtd_pecas + novas.reduce((s, x) => s + x.pecas - x.a.qtd_pecas, 0) : cav !== h.cavidades ? inj * cav : h.qtd_pecas + (inj - h.injetadas) * cav;
+      if (n.qtd_pecas != null) { if (!inteiroBom(n.qtd_pecas, h.qtd_pecas)) return nega('conta', 'As peças precisam ser um número inteiro.'); if (novas.length) novas[novas.length - 1].pecas += n.qtd_pecas - pecas; pecas = n.qtd_pecas; }
+      if (ref > Math.max(0, pecas) && (ref !== h.refugo || pecas !== h.qtd_pecas)) return nega('conta', `Refugo maior que a produção: são ${Math.max(0, pecas)} peças.`);
+      let falta = ref - h.refugo; if (falta > 0) { for (let i = novas.length - 1; i >= 0 && falta > 0; i--) { const cabe = Math.min(falta, Math.max(0, novas[i].pecas - novas[i].ref)); novas[i].ref += cabe; falta -= cabe; } } else espalha(novas, falta, x => x.ref, (x, d) => { x.ref += d; });
+      for (const x of novas) Object.assign(x.a, { injetadas: x.inj, refugo: x.ref, cavidades: x.cav, qtd_pecas: x.pecas }); Object.assign(h, { injetadas: inj, refugo: ref, cavidades: cav, qtd_pecas: pecas });
+      for (const k of ['motivo_refugo', 'motivo_refugo_detalhe', 'peso_mp', 'peso_sobra_mp', 'lote_mp', 'lote_arame', 'refugo_arame', 'motivo_parada', 'parada_detalhe', 'hora_extra', 'hora_extra_detalhe']) if (n[k] != null) h[k] = n[k]; acertaTurno(h);
+    },
+    historico_caixas(e, c, n) {
+      const inj = n.injetadas == null ? c.injetadas : n.injetadas, ref = n.refugo == null ? c.refugo : n.refugo; if (!Number.isInteger(inj) || !(inj > 0) || !Number.isInteger(ref) || ref < 0) return nega('conta', 'A caixa precisa de um número inteiro de injetadas.'); if (ref > inj * c.cavidades) return nega('conta', `Refugo maior que a caixa: são ${inj * c.cavidades} peças.`);
+      Object.assign(c, { injetadas: inj, refugo: ref, qtd_pecas: inj * c.cavidades }); for (const k of ['caixa_num', 'lote_mp', 'lote_arame']) if (n[k] != null) c[k] = n[k];
+    },
+    paradas_maquina(e, p, n, t) {
+      const i = n.iniciado_em || p.iniciado_em, f = n.finalizado_em || p.finalizado_em, s = sessao(e, p.sessao_id), h = encerrado(e, p.sessao_id), er = horaRuim(i, f, t); if (er) return er;
+      const de = s ? s.trechos[0].i : h && h.trechos && h.trechos.length ? h.trechos[0][0] : null, ate = h ? ms(h.finalizado_em) : null; if ((de != null && ms(i) < de - MIN) || (ate != null && f && ms(f) > ate + MIN)) return nega('hora', `A pausa precisa ficar dentro do turno, das ${hm(de)} às ${ate ? hm(ate) : 'agora'}.`);
+      Object.assign(p, { iniciado_em: i, finalizado_em: f }); if (n.motivo) p.motivo = n.motivo; if (n.detalhe != null) p.detalhe = n.detalhe; refazParadas(e, h);
+    },
+    manutencoes_maquina(e, m, n, t) {
+      const i = n.iniciado_em || m.iniciado_em, f = n.finalizado_em || m.finalizado_em, er = horaRuim(i, f, t); if (er) return er; const de = Math.min(ms(i), ms(m.iniciado_em)), ate = Math.max(f ? ms(f) : t, m.finalizado_em ? ms(m.finalizado_em) : t);
+      if (!m.finalizado_em && f && e.situacao_manual === 'manutencao') e.situacao_manual = null; const mudou = i !== m.iniciado_em || f !== m.finalizado_em; Object.assign(m, { iniciado_em: i, finalizado_em: f }); if (n.motivo) m.motivo = n.motivo; if (mudou) refazTempos(e, de, ate);
+    },
+    chamados(e, c, n) { for (const k of ['motivo', 'detalhe', 'responsavel_resolveu', 'observacao_responsavel']) if (n[k] != null) c[k] = n[k]; }
+  };
+  const horaRuim = (i, f, t) => (f && ms(f) <= ms(i) ? nega('hora', 'A volta precisa ser depois da parada.') : ms(i) > t + MIN || (f && ms(f) > t + MIN) ? nega('hora', 'Essa hora ainda não chegou.') : null);
+  /* o que saiu fica guardado três dias na injetora, para dar para desfazer. O resto da lista conta o que mudou depois de lançado, e por onde */
+  const TIRA = ['apontamentos_hora', 'historico_caixas', 'pausas_jantar', 'paradas_maquina'], quando = { apontamentos_hora: 'registrado_em', historico_caixas: 'fechado_em', historico_turnos: 'finalizado_em' };
+  function anota(e, v, t, q, linhas) { const m = { id: v.id, t, q, quem: v.quem || 'admin', tx: v.tx || '' }; if (linhas) m.linhas = linhas; e.mexidas = (e.mexidas || []).concat(m).slice(-40); }
+  function sai(e, tb, x, t) {
+    e[tb] = e[tb].filter(k => k !== x); const h = x.sessao_id && encerrado(e, x.sessao_id);
+    if (tb === 'apontamentos_hora') somaNoTurno(e, x.sessao_id, { inj: -x.injetadas, ref: -x.refugo, pecas: -x.qtd_pecas, ms: -x.duracao_ms }); if (tb === 'historico_caixas' && h) h.caixas_fechadas = Math.max(0, (h.caixas_fechadas || 0) - 1); if (tb === 'paradas_maquina') refazParadas(e, h);
+    if (tb === 'manutencoes_maquina') { if (!x.finalizado_em && e.situacao_manual === 'manutencao') e.situacao_manual = null; refazTempos(e, ms(x.iniciado_em), x.finalizado_em ? ms(x.finalizado_em) : t); }
+  }
+  function volta(e, tb, x, t) {
+    if (e[tb].some(k => k.id === x.id)) return; e[tb].push(x); const c = quando[tb] || 'iniciado_em', h = x.sessao_id && encerrado(e, x.sessao_id); e[tb].sort((a, b) => ms(a[c] || a.criado_em) - ms(b[c] || b.criado_em));
+    if (tb === 'apontamentos_hora') somaNoTurno(e, x.sessao_id, { inj: x.injetadas, ref: x.refugo, pecas: x.qtd_pecas, ms: x.duracao_ms }, x.motivo); if (tb === 'historico_caixas' && h) h.caixas_fechadas = (h.caixas_fechadas || 0) + 1; if (tb === 'paradas_maquina') refazParadas(e, h); if (tb === 'manutencoes_maquina') refazTempos(e, ms(x.iniciado_em), x.finalizado_em ? ms(x.finalizado_em) : t);
+  }
+
   const FN = {
     iniciar_producao(e, v, t) {
       const r = rodando(e);
@@ -344,7 +415,33 @@
     corrigir_turno(e, v, t) {
       const s = sessao(e, v.turno), x = s || e.historico_turnos.find(h => h.id === v.turno); if (!x) return nega('sumiu', 'Este turno não está mais nesta injetora.');
       if (v.operador && s && e.producoes_ativas.some(p => p !== s && p.operador_id === v.operador_id)) return nega('aberta', `${v.operador} já tem uma produção aberta na ${e.maquina}.`);
-      if (v.meta_hora != null && !(v.meta_hora > 0)) return nega('dados', 'Meta por hora inválida.'); corrige(x, filhos(e, x.id), v);
+      if (v.meta_hora != null && !(v.meta_hora > 0)) return nega('dados', 'Meta por hora inválida.'); if (v.ordem && !(v.ordem.op && v.ordem.peca)) return nega('dados', 'Ordem inválida.'); corrige(x, filhos(e, x.id), v); if (v.tx) anota(e, v, t, 'mudou');
+    },
+    /* tb: a tabela; lid: a linha; v: só os campos que mudam */
+    mudar_linha(e, v, t) {
+      const x = (e[v.tb] || []).find(k => k.id === v.lid); if (!MUDA[v.tb]) return nega('tabela', 'Esta linha não muda por aqui.'); if (!x) return nega('sumiu', 'Este lançamento não está mais no app.');
+      const era = JSON.stringify(x), er = MUDA[v.tb](e, x, v.v || {}, t); if (er) return er; if (v.tx && JSON.stringify(x) !== era) anota(e, v, t, 'mudou');
+    },
+    apagar_linha(e, v, t) {
+      if (v.tb === 'historico_turnos') return FN.apagar_turno(e, Object.assign({}, v, { turno: v.lid }), t); if (!MUDA[v.tb]) return nega('tabela', 'Esta linha não se apaga por aqui.');
+      const x = e[v.tb].find(k => k.id === v.lid); if (!x) return nega('sumiu', 'Este lançamento não está mais no app.'); sai(e, v.tb, x, t); anota(e, v, t, 'apagou', { [v.tb]: [x] });
+    },
+    /* o turno sai com tudo o que foi lançado nele. Manutenção e chamado ficam: são da injetora, e aconteceram de qualquer jeito */
+    apagar_turno(e, v, t) {
+      const s = sessao(e, v.turno), h = encerrado(e, v.turno); if (!s && !h) return nega('sumiu', 'Este turno não está mais no app.'); const l = {}; if (s) l.producoes_ativas = [s]; if (h) l.historico_turnos = [h];
+      for (const tb of TIRA) { const meus = e[tb].filter(x => x.sessao_id === v.turno); if (meus.length) l[tb] = meus; e[tb] = e[tb].filter(x => x.sessao_id !== v.turno); } e.producoes_ativas = e.producoes_ativas.filter(x => x !== s); e.historico_turnos = e.historico_turnos.filter(x => x !== h); anota(e, v, t, 'apagou', l);
+    },
+    /* turno de outro dia, que já saiu daqui: a linha dele muda na planilha, e aqui só o saldo da ordem e a lista do que foi mexido */
+    acertar_antigo(e, v) { for (const op in v.dif || {}) e.antes[op] = (e.antes[op] || 0) + v.dif[op]; if (v.desfeito) for (const m of e.mexidas || []) if (m.id === v.desfeito) { delete m.linhas; m.desfeito = v.em; } if (v.mexidas && v.mexidas.length) e.mexidas = (e.mexidas || []).concat(v.mexidas).slice(-40); },
+    /* arquivaram as linhas velhas da planilha de propósito: os turnos até esse dia ficam só no app, e ele para de perguntar */
+    guardar_no_app(e, v) { e.so_app = Math.max(e.so_app || 0, v.ate); },
+    desfazer(e, v, t) {
+      const m = (e.mexidas || []).find(x => x.id === v.mexida); if (!m || !m.linhas) return nega('sumiu', 'Isto não dá mais para desfazer.'); const l = m.linhas, s = l.producoes_ativas && l.producoes_ativas[0], inteiro = !!(s || l.historico_turnos); for (const tb of ['paradas_maquina', 'manutencoes_maquina', 'pausas_jantar']) for (const x of l[tb] || []) if (!x.finalizado_em) x.finalizado_em = iso(m.t);
+      if (s && e.producoes_ativas.some(p => p.operador_id === s.operador_id)) return nega('aberta', `${s.operador} já tem outra produção aberta na ${e.maquina}.`);
+      if (inteiro) { for (const tb in l) if (tb !== 'producoes_ativas') { const ja = new Set(e[tb].map(x => x.id)), c = quando[tb] || 'iniciado_em'; e[tb] = e[tb].concat(l[tb].filter(x => !ja.has(x.id))).sort((a, b) => ms(a[c]) - ms(b[c])); } } else for (const tb in l) for (const x of l[tb]) volta(e, tb, x, t);
+      /* a produção aberta volta parada na hora da última contagem: o tempo em que ela não existiu não é de ninguém */
+      if (s) { if (s.situacao === 'rodando') { const f = contaDesde(e, s); s.situacao = 'pausada'; s.pausada_em = iso(f); s.trechos[s.trechos.length - 1].f = f; cortaParadas(e, s, f); } e.producoes_ativas.push(s); }
+      delete m.linhas; m.desfeito = t;
     },
     encerrar_producao(e, v, t) {
       const s = sessao(e, v.sessao); if (!s) return nega('sumiu', 'Esta produção já foi encerrada em outra tela.');
@@ -357,14 +454,11 @@
       if (viva && v.pesou !== false) { if (v.kg_peca !== undefined) aprende(e, s, t, h.peso_sobra_mp, v.kg_peca); e.livro.push({ t, tipo: 'pesou', kg: arred(h.peso_sobra_mp, 2) }); }
       if (viva) { s.trechos[s.trechos.length - 1].f = t; s.borracha.push({ t, tipo: 'sobrou', kg: arred(h.peso_sobra_mp, 2) }); }
       const pausa = e.pausas_jantar.filter(x => x.sessao_id === s.id && !x.finalizado_em).pop(); if (pausa) pausa.finalizado_em = iso(t);
-      const fim = viva ? t : ms(s.pausada_em), consertosMeus = e.manutencoes_maquina.filter(m => s.trechos.some(x => ms(m.iniciado_em) < x.f && (m.finalizado_em ? ms(m.finalizado_em) : fim) > x.i)); cortaParadas(e, s, fim);
-      /* pausa e manutenção vão juntas nas colunas de parada: do primeiro momento parado até a última volta */
-      const minhas = e.paradas_maquina.filter(p => p.sessao_id === s.id && ms(p.finalizado_em) - ms(p.iniciado_em) >= MIN), parou = consertosMeus.concat(minhas), volta = parou.map(p => p.finalizado_em);
+      const fim = viva ? t : ms(s.pausada_em); cortaParadas(e, s, fim);
       e.historico_turnos.push(Object.assign({}, h, {
         id: s.id, op: s.op, peca: s.peca, turno_id: s.turno_id, turno: s.turno, dia: diaDe(s), turno_planilha: (turnoPorId(s.turno_id) || {}).planilha, turno_min: doTurnoNaMaquina(s.turno_id), operador: s.operador, maquina: s.maquina, lote_mp: s.lote_mp, lote_arame: s.lote_arame, meta_hora: s.meta_hora, total_produzido: Math.max(0, h.qtd_pecas - h.refugo),
-        caixas_fechadas: ja.caixas, duracao_ms: somaTrechos(e, s, fim), maquina_ms: somaTrechos(e, s, fim, 'maquina'), manutencao_ms: tempoConserto(e, s, fim), parada_ms: tempoParada(e, s, fim), paradas: porMotivo(minhas, fim), inicio_em: s.inicio_em, finalizado_em: iso(fim), trechos: s.trechos.map(x => [x.i, x.f]),
-        parada_inicio: parou.length ? iso(Math.min(...parou.map(p => ms(p.iniciado_em)))) : null, parada_fim: parou.length && volta.every(Boolean) ? iso(Math.max(...volta.map(ms))) : null
-      }));
+        caixas_fechadas: ja.caixas, duracao_ms: somaTrechos(e, s, fim), maquina_ms: somaTrechos(e, s, fim, 'maquina'), inicio_em: s.inicio_em, finalizado_em: iso(fim), trechos: s.trechos.map(x => [x.i, x.f])
+      }, resumoParado(e, s, fim)));
       e.producoes_ativas = e.producoes_ativas.filter(x => x.id !== s.id);
     }
   };
@@ -411,6 +505,8 @@
     /* dos pesos ficam os novos e, de cada peça, o último que valeu e o último que a balança disse */
     const fica = new Set(); e.pesos.forEach((p, i) => { if (p.t >= corte) fica.add(i); }); const vistos = {}; for (let i = e.pesos.length - 1; i >= 0; i--) { const p = e.pesos[i], k = p.peca + '|' + p.material, v = (vistos[k] = vistos[k] || {}); if (!v.ult) { v.ult = 1; fica.add(i); } if (p.vale && !v.vale) { v.vale = 1; fica.add(i); } } e.pesos = e.pesos.filter((_, i) => fica.has(i));
     for (const d in e.feitos) if (Number(d) < Math.floor(t / DIA) - 10) delete e.feitos[d];
+    /* o que foi mexido fica três dias; o que foi apagado pesa mais, então os mais velhos perdem o desfazer antes de o estado crescer demais */
+    if (e.mexidas) { e.mexidas = e.mexidas.filter(m => m.t > t - 3 * DIA); let peso = 0; for (let i = e.mexidas.length - 1; i >= 0; i--) if (e.mexidas[i].linhas) { peso += JSON.stringify(e.mexidas[i].linhas).length; if (peso > 60000) delete e.mexidas[i].linhas; } if (!e.mexidas.length) delete e.mexidas; }
     return e;
   }
   /* manutenção e "parada" marcadas à mão valem mais; sem ninguém rodando e com alguém no almoço, a máquina está em pausa */
@@ -557,11 +653,11 @@
   'use strict';
   const R = raiz.Regras || require('./regras.js'), P = raiz.Parametros || require('./parametros.js'), DIA = 86400000;
   /* sobe quando entra aba ou coluna nova: o app pede para o script criar o que falta */
-  const ESQUEMA = 4;
+  const ESQUEMA = 5;
 
   /* ---------- datas e horas do jeito que a planilha guarda: dias desde 30/12/1899, na hora do relógio daqui ---------- */
   const serie = t => { if (t == null) return ''; const d = new Date(R.ms(t)); return (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()) / DIA) + 25569; };
-  const soDia = t => (t == null ? '' : Math.floor(serie(t))), soHora = t => (t == null ? '' : serie(t) - Math.floor(serie(t))), dura = m => (m == null ? '' : m / DIA);
+  const soDia = t => (t == null ? '' : Math.floor(serie(t))), /* a hora sai direto do relógio, e não da data menos o dia: assim é o mesmo número que o Google guarda quando alguém digita 07:20 */ soHora = t => { if (t == null) return ''; const d = new Date(R.ms(t)); return (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400; }, dura = m => (m == null ? '' : m / DIA);
   const diaNum = t => { const d = new Date(t); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
   /* número de ordem, lote e matrícula entram como número quando são só algarismos, para casar com as contas que já existem na planilha */
   const num = v => (/^[1-9]\d{0,14}$/.test(String(v)) ? Number(v) : v == null ? '' : String(v)), pct = a => { const m = (a.meta_hora || 0) * a.duracao_ms / R.HORA; return m > 0 ? a.injetadas / m : ''; };
@@ -638,15 +734,90 @@
   }
   /* uma célula guarda 50 mil letras; turno esquecido por dias pode passar disso, e aí o detalhe fica só com o hora a hora mais novo */
   const cabe = d => { let j = JSON.stringify(d); while (j.length > 48000 && (d.historico_caixas.length || d.apontamentos_hora.length)) { d.historico_caixas = d.historico_caixas.slice(Math.ceil(d.historico_caixas.length / 2)); if (!d.historico_caixas.length) d.apontamentos_hora = d.apontamentos_hora.slice(Math.ceil(d.apontamentos_hora.length / 4)); j = JSON.stringify(d); } return j; };
-  function mudancas(antes, depois) {
-    const fora = [], reg = [];
+  function mudancas(antes, depois, op) {
+    const fora = [], reg = [], suja = new Set(); for (const tb of ['apontamentos_hora', 'historico_caixas', 'paradas_maquina']) { const d = new Map((depois[tb] || []).map(x => [x.id, x])); for (const x of antes[tb] || []) { const y = d.get(x.id); if (!y || JSON.stringify(y) !== JSON.stringify(x)) suja.add(x.sessao_id); } }
+    for (const h of depois.historico_turnos || []) for (const m of antes.manutencoes_maquina || []) { const y = (depois.manutencoes_maquina || []).find(x => x.id === m.id); if ((!y || JSON.stringify(y) !== JSON.stringify(m)) && (h.trechos || []).some(([i, f]) => R.ms(m.iniciado_em) < f && (m.finalizado_em ? R.ms(m.finalizado_em) : f) > i)) suja.add(h.id); }
     for (const tb in TAB) {
-      const velhas = new Map((antes[tb] || []).map(x => [x.id, JSON.stringify(x)])), novas = [], muda = [];
-      for (const x of depois[tb] || []) { const v = velhas.get(x.id); if (v == null) novas.push(x); else if (v !== JSON.stringify(x)) muda.push(x); else continue; if (tb === 'historico_turnos') reg.push([x.id, tb, diaNum(R.diaDoH(x)), JSON.stringify(x), cabe(detalhe(depois, x))]); else if (tb === 'chamados') reg.push([x.id, tb, diaNum(R.ms(x.criado_em)), JSON.stringify(x), '']); else if (tb === 'parametros') reg.push([x.id, tb, diaNum(R.diaDoTurno(x.turno_id, R.ms(x.coletado_em))), JSON.stringify(x), '']); }
-      const a = ABAS[TAB[tb]]; if (novas.length) fora.push({ aba: a.nome, chave: a.chave, cab: cabDe(a), linhas: novas.map(a.linha) }); if (muda.length) fora.push({ aba: a.nome, chave: a.chave, cab: cabDe(a), linhas: muda.map(a.linha), muda: true });
+      const velhas = new Map((antes[tb] || []).map(x => [x.id, x])), novas = [], muda = [];
+      for (const x of depois[tb] || []) { const v = velhas.get(x.id), igual = v && JSON.stringify(v) === JSON.stringify(x); if (!v) novas.push(x); else if (!igual) muda.push(x); else if (tb !== 'historico_turnos' || !suja.has(x.id)) continue; if (tb === 'historico_turnos') reg.push([x.id, tb, diaNum(R.diaDoH(x)), JSON.stringify(x), cabe(detalhe(depois, x))]); else if (tb === 'chamados') reg.push([x.id, tb, diaNum(R.ms(x.criado_em)), JSON.stringify(x), '']); else if (tb === 'parametros') reg.push([x.id, tb, diaNum(R.diaDoTurno(x.turno_id, R.ms(x.coletado_em))), JSON.stringify(x), '']); }
+      const a = ABAS[TAB[tb]]; if (novas.length) fora.push({ aba: a.nome, chave: a.chave, cab: cabDe(a), linhas: novas.map(a.linha) }); if (muda.length) { /* 'so' são as colunas que mudaram: a célula que alguém está ajustando à mão ao lado não é pisada */ const l = muda.map(a.linha), so = muda.map((x, i) => { const v = a.linha(velhas.get(x.id)); return l[i].map((c, k) => (c === v[k] ? -1 : k)).filter(k => k >= 0); }); fora.push(Object.assign({ aba: a.nome, chave: a.chave, cab: cabDe(a), linhas: l, muda: true, so }, op && op.manda ? { existe: true } : {})); }
     }
     if (reg.length) fora.push({ aba: ABAS.registros.nome, chave: null, cab: ABAS.registros.col.map(c => c[0]), linhas: reg });
     return fora;
+  }
+  /* o que saiu do app sai da planilha também. Do turno, o registro escondido fica guardado, só deixa de valer */
+  function saidas(antes, depois) {
+    const tirar = [], esconde = []; for (const tb in TAB) { const fica = new Set((depois[tb] || []).map(x => x.id)), ids = (antes[tb] || []).filter(x => !fica.has(x.id)).map(x => x.id), a = ABAS[TAB[tb]]; if (ids.length) tirar.push({ aba: a.nome, chave: a.chave, ids }); if (tb === 'historico_turnos') esconde.push(...ids); } return { tirar, esconde };
+  }
+
+  /* ---------- alguém mexeu na linha à mão ----------
+     O script devolve a linha como está na planilha. Aqui ela é comparada com a do app, e a diferença vira pedido de mudança. Só valem as colunas em que alguém lança
+     alguma coisa; as que são conta (da meta, desempenho, tempos) o app refaz. Coluna que não existe mais, ou com outro nome, não conta como vazia. */
+  const VIGIA = ['historico_turnos', 'apontamentos_hora', 'historico_caixas', 'paradas_maquina', 'manutencoes_maquina', 'chamados'], vigiadas = () => VIGIA.map(tb => ({ aba: ABAS[TAB[tb]].nome, chave: ABAS[TAB[tb]].chave }));
+  const liso = c => txt(c).replace(/^\u2060/, '').replace(/\s+/g, ' ').trim(), numero = c => { if (typeof c === 'number') return c; const s = liso(c).replace(/\s/g, ''); return s === '' ? null : /^-?[\d.,]+$/.test(s) ? nro(s) : NaN; }, perto = (a, b) => !Number.isNaN(a) && Math.abs((a || 0) - (b || 0)) < 0.005;
+  const PEDE = {
+    apontamentos_hora: { n: { Injetadas: 'injetadas', Refugo: 'refugo', Cavidades: 'cavidades', 'Peças': 'qtd_pecas' }, t: { 'Motivo ou observação': 'motivo' }, preso: { Injetora: 'maquina', 'Peça': 'peca', 'Matéria-prima': 'material' }, nome: ['Data', 'Hora', 'Injetora', 'Operador', 'Injetadas'], quando: 'registrado_em' },
+    historico_turnos: { n: { 'Nº de Injetadas': 'injetadas', Refugo: 'refugo', 'Nº de cavidades': 'cavidades', 'Quantidade de Peças': 'qtd_pecas', 'Refugo Arame': 'refugo_arame' }, t: { 'Nº do lote M.P': 'lote_mp', 'Nº do lote Arame': 'lote_arame' }, preso: { Maquina: 'maquina', 'CÓDIGO DO PRODUTO': 'peca', Material: 'material' }, nome: ['Carimbo de data/hora', 'Data', 'CÓDIGO DO PRODUTO', 'Operador', 'Nº de Injetadas'], quando: 'finalizado_em', op: 'Ordem de Produção' },
+    historico_caixas: { n: { Injetadas: 'injetadas', Refugo: 'refugo' }, t: { 'Nº da caixa': 'caixa_num', 'Lote da borracha': 'lote_mp', 'Lote do arame': 'lote_arame' }, preso: { Injetora: 'maquina', 'Peça': 'peca', 'Matéria-prima': 'material' }, nome: ['Data', 'Hora', 'Injetora', 'Operador', 'Injetadas'], quando: 'fechado_em' },
+    paradas_maquina: { t: { Motivo: 'motivo', Detalhe: 'detalhe' }, preso: { Injetora: 'maquina', 'Peça': 'peca' }, h: ['Parou', 'Voltou'], nome: ['Data', 'Injetora', 'Motivo', 'Parou', 'Operador'], quando: 'iniciado_em' },
+    manutencoes_maquina: { t: { 'O que aconteceu': 'motivo' }, preso: { Injetora: 'maquina' }, h: ['Começou', 'Voltou'], dia: true, nome: ['Injetora', 'O que aconteceu', 'Começou', 'Operador'], quando: 'iniciado_em' },
+    chamados: { t: { Motivo: 'motivo', Detalhe: 'detalhe', 'Quem resolveu': 'responsavel_resolveu', 'O que foi feito': 'observacao_responsavel' }, solto: true, nome: ['Injetora', 'Motivo', 'Operador', 'Aberto'], quando: 'criado_em' }
+  };
+  const letras = (a, b) => { const m = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) m[0][j] = j; for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) m[i][j] = Math.min(m[i - 1][j] + 1, m[i][j - 1] + 1, m[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); return m[a.length][b.length]; };
+  /* o nome digitado pode vir sem acento ou só o primeiro. Se não der para saber quem é, o nome volta e a célula explica: melhor que inventar um operador novo */
+  function achaPessoa(nome, l) {
+    const q = semAcento(nome), igual = l.find(p => semAcento(p.nome) === q); if (igual) return { p: igual }; const c = l.filter(p => semAcento(p.nome).startsWith(q + ' ')); if (q && c.length === 1) return { p: c[0] }; if (c.length) return { nao: `Há mais de uma pessoa com esse nome: ${c.map(p => p.nome).join(', ')}. Escreva o nome todo.` };
+    const pt = l.map(p => { const s = semAcento(p.nome); return { p, d: Math.min(letras(q, s), letras(q, s.split(' ')[0])) }; }).sort((a, b) => a.d - b.d)[0]; return { nao: `Não achei ${nome || 'ninguém'} entre os operadores e encarregados.${q && pt && pt.d <= 2 ? ` Quis dizer ${pt.p.nome}?` : ''}` };
+  }
+  /* a hora digitada vira hora de verdade, no dia mais perto do que estava. Só a hora serve; na coluna com data, vale a data digitada */
+  function horaDe(c, era, depois) {
+    let m, dia = null, min, seg = 0; if (typeof c === 'number') { const s = Math.round((c - Math.floor(c)) * 86400); min = Math.floor(s / 60); seg = s % 60; if (c >= 2) { const d = new Date(Math.floor(c - 25569) * DIA); dia = new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); } }
+    else { const s = liso(c); if (!(m = /(\d{1,2})[:h](\d{2})(?::(\d{2}))?/.exec(s)) || Number(m[1]) > 23 || Number(m[2]) > 59) return null; min = Number(m[1]) * 60 + Number(m[2]); seg = Number(m[3] || 0); if ((m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s)) && Number(m[3]) > 1900) dia = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])); }
+    const em = d => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, min, seg).getTime(); if (dia) return em(dia); const ref = era || depois, op = [-1, 0, 1].map(k => { const d = new Date(ref); d.setDate(d.getDate() + k); return em(d); }).filter(x => !depois || x > depois); return op.sort((a, b) => Math.abs(a - ref) - Math.abs(b - ref))[0];
+  }
+  function conferida(tb, x, cel, ctx) {
+    const P = PEDE[tb], a = ABAS[TAB[tb]], cab = a.col.map(c => c[0]), minha = a.linha(x), app = k => minha[cab.indexOf(k)], tem = k => cel[k] !== undefined, r = { linha: {}, turno: {}, dif: [], nao: [] }, arruma = k => { if (tem(k) && liso(cel[k]) !== liso(app(k))) r.nao.push([k, '', liso(cel[k])]); }, muda = (k, era, ficou) => r.dif.push([k, liso(era) || 'vazio', liso(ficou) || 'vazio']), nega = (k, tx) => r.nao.push([k, tx, liso(cel[k])]);
+    const nomes = P.nome.filter(tem); if (nomes.length > 2 && nomes.every(k => liso(cel[k]) === '')) return { vazia: true };
+    for (const k in P.n) if (tem(k)) { const v = numero(cel[k]) == null ? 0 : numero(cel[k]), era = x[P.n[k]] || 0; if (perto(v, era)) continue; if (Number.isNaN(v) || v < 0 || (v !== Math.round(v) && k !== 'Refugo Arame') || (!v && P.n[k] === 'cavidades')) { nega(k, `${k} precisa ser um número inteiro.`); continue; } r.linha[P.n[k]] = v; muda(k, era, v); }
+    if (tb === 'apontamentos_hora' && tem('Peças boas') && r.linha.qtd_pecas == null && r.linha.refugo == null && r.linha.injetadas == null && r.linha.cavidades == null) { const v = numero(cel['Peças boas']), era = x.qtd_pecas - x.refugo; if (!perto(v, era)) { if (v >= 0 && v <= x.qtd_pecas && v === Math.round(v)) { r.linha.refugo = x.qtd_pecas - (v || 0); muda('Peças boas', era, v || 0); } else nega('Peças boas', `São ${x.qtd_pecas} peças ao todo. Mude as injetadas, ou o refugo.`); } }
+    for (const k in P.t) if (tem(k) && liso(cel[k]) !== liso(app(k))) { if ((k === 'Motivo' || k === 'O que aconteceu' || k === 'Nº da caixa') && !liso(cel[k])) { nega(k, `${k} não pode ficar vazio.`); continue; } r.linha[P.t[k]] = liso(cel[k]); muda(k, app(k), cel[k]); }
+    for (const k in P.preso) if (tem(k) && liso(cel[k]) !== liso(app(k))) nega(k, /injetora|maquina/i.test(k) ? 'A injetora não muda por aqui.' : 'A peça e a matéria-prima vêm da ordem. Mude a OP.');
+    if (P.h) {
+      /* a coluna com data mostra os segundos, e um segundo a menos é arredondamento do Google, não gente mexendo */ const [ki, kf] = P.h, i0 = R.ms(x.iniciado_em), f0 = x.finalizado_em ? R.ms(x.finalizado_em) : null, outra = (v, t) => (P.dia ? Math.abs(v - Math.floor(t / 1000) * 1000) >= 2000 : Math.floor(v / R.MIN) !== Math.floor(t / R.MIN)); let i = i0, mexeu = false;
+      if (tem(ki)) { const v = horaDe(cel[ki], i0); if (v == null) nega(ki, 'Escreva a hora assim: 13:10.'); else if (outra(v, i0)) { i = v; mexeu = true; r.linha.iniciado_em = R.iso(v); muda(ki, R.hm(i0), R.hm(v)); } }
+      if (tem(kf)) { const s = liso(cel[kf]); if (!s) { if (f0) nega(kf, 'Escreva a hora em que a máquina voltou.'); } else { const v = horaDe(cel[kf], f0, P.dia && /\d{4}/.test(s) ? null : i); if (v == null) nega(kf, 'Escreva a hora assim: 13:10.'); else if (f0 == null || outra(v, f0)) { mexeu = true; r.linha.finalizado_em = R.iso(v); muda(kf, f0 ? R.hm(f0) : '', R.hm(v)); } } }
+      if (!mexeu && tem('Minutos parada')) { const v = numero(cel['Minutos parada']), era = app('Minutos parada'); if (v !== (era === '' ? null : era)) { if (v > 0) { r.linha.finalizado_em = R.iso(i0 + v * R.MIN); muda('Minutos parada', era, v); } else nega('Minutos parada', 'Os minutos saem da hora em que parou e da hora em que voltou.'); } }
+    }
+    if (tb === 'historico_turnos') {
+      const de = (cat, v) => (ctx.motivos || []).find(m => m.categoria === cat && semAcento(m.texto) === semAcento(v)), ref = r.linha.refugo == null ? x.refugo : r.linha.refugo, troca = (k, f) => { if (tem(k) && semAcento(liso(cel[k])) !== semAcento(liso(app(k)))) { f(liso(cel[k])); muda(k, app(k), cel[k]); } };
+      if (ref > 0) troca('Motivo Refugo', v => { const m = de('refugo', v); if (v) Object.assign(r.linha, m ? { motivo_refugo: m.texto, motivo_refugo_detalhe: '' } : { motivo_refugo: 'Outro', motivo_refugo_detalhe: v }); }); else if (tem('Motivo Refugo') && semAcento(liso(cel['Motivo Refugo'])) !== semAcento(app('Motivo Refugo'))) nega('Motivo Refugo', 'Este turno não teve refugo.');
+      troca('Motivo parada', v => { const m = v && de('parada', v); Object.assign(r.linha, !v ? { motivo_parada: 'Não houve parada', parada_detalhe: '' } : m ? { motivo_parada: m.texto, parada_detalhe: '' } : { motivo_parada: 'Outro', parada_detalhe: v }); });
+      troca('Você fez Hora Extra?', v => Object.assign(r.linha, !v || /^n/.test(semAcento(v)) ? { hora_extra: 'nao', hora_extra_detalhe: '' } : { hora_extra: 'sim', hora_extra_detalhe: /^sim$/i.test(v) ? '' : v }));
+      const ku = 'Peso da Matéria Prima utilizada', ks = 'Peso da Sobra de Matéria Prima', u = tem(ku) ? numero(cel[ku]) : app(ku), s = tem(ks) ? numero(cel[ks]) : app(ks), u0 = app(ku), s0 = app(ks) || 0; if (!perto(u, u0) || !perto(s, s0)) { if (Number.isNaN(u) || Number.isNaN(s) || (s || 0) > (u || 0) + 0.005) nega(perto(u, u0) ? ks : ku, 'Confira os pesos: a sobra não pode passar do que entrou.'); else { r.linha.peso_sobra_mp = s || 0; r.linha.peso_mp = R.arred((u || 0) - (s || 0), 2); if (!perto(u, u0)) muda(ku, u0, u || 0); if (!perto(s, s0)) muda(ks, s0, s || 0); } }
+    }
+    if (P.solto) return r;
+    /* quem fez, o turno, a ordem e a meta são da produção inteira: mudou numa linha, muda em todas as dela */
+    if (tem('Operador') && semAcento(liso(cel.Operador)) !== semAcento(x.operador || '')) { const q = achaPessoa(liso(cel.Operador), ctx.pessoas || []); if (q.nao) nega('Operador', q.nao); else if (q.p.nome !== x.operador) { r.turno.operador = q.p.nome; r.turno.operador_id = q.p.id; muda('Operador', x.operador, q.p.nome); } } else if (x.operador) arruma('Operador');
+    if (tem('Turno') && semAcento(liso(cel.Turno)) !== semAcento(liso(app('Turno')))) { const id = turnoDe(liso(cel.Turno)), t = id && R.turnoPorId(id); if (id && id === (x.turno_id || turnoDe(x.turno))) arruma('Turno'); else if (!t || t.fora) nega('Turno', `Não existe o turno ${liso(cel.Turno) || 'em branco'}.`); else { r.turno.turno_id = id; muda('Turno', app('Turno'), t.nome); } }
+    const kop = P.op || 'OP'; if (tem(kop) && x.op !== undefined && liso(cel[kop]) !== liso(app(kop))) { const o = (ctx.ordens || []).find(k => k.op === liso(cel[kop])); if (!o) nega(kop, `Não achei a ordem ${liso(cel[kop]) || 'em branco'} na aba Ordens.`); else { r.turno.ordem = { op_id: o.id, op: o.op, peca: o.peca, material: o.materia_prima }; if (o.meta_hora > 0) r.turno.meta_hora = o.meta_hora; muda(kop, app(kop), o.op); } }
+    if (tb === 'apontamentos_hora' && tem('Meta por hora') && !r.turno.ordem) { const v = numero(cel['Meta por hora']), o = ctx.aberta && (ctx.ordens || []).find(k => k.op === x.op); if (!perto(v, x.meta_hora)) { if (o && o.meta_hora > 0) nega('Meta por hora', `A produção ainda está aberta e segue a meta da ordem ${x.op}. Mude lá, na aba Ordens.`); else if (!(v > 0)) nega('Meta por hora', 'A meta precisa ser um número maior que zero.'); else { r.turno.meta_hora = v; muda('Meta por hora', x.meta_hora || '', v); } } else if (!x.meta_hora) arruma('Meta por hora'); }
+    return r;
+  }
+  const rotulo = (tb, x) => { const q = x.operador ? `, ${x.operador}` : ''; return { apontamentos_hora: `Hora a hora das ${R.hm(R.ms(x.registrado_em))}`, historico_caixas: `Caixa ${x.caixa_num}`, historico_turnos: `Turno da OP ${x.op}`, paradas_maquina: `Pausa das ${R.hm(R.ms(x.iniciado_em))}`, manutencoes_maquina: `Manutenção das ${R.hm(R.ms(x.iniciado_em))}`, chamados: `Chamado: ${x.motivo}` }[tb] + q; };
+  const horaDaLinha = (tb, x) => R.ms(x[PEDE[tb].quando]), diaDaLinha = (tb, x) => (tb === 'historico_turnos' ? R.diaDoH(x) : x.dia || R.diaProducao(R.ms(x[PEDE[tb].quando])));
+  /* junta tudo o que mudou à mão. 'itens' é o que o app tem; 'abas', o que o script leu */
+  function confronta(itens, abas, ctx) {
+    const mudar = [], apagar = [], nao = [], prod = new Map(), mexidas = new Set(), some = new Set();
+    for (const { tb, x, maq, aberta, dono } of itens) {
+      const a = ABAS[TAB[tb]], q = abas[a.nome]; if (!q || q.sem) continue; const P = PEDE[tb], sid = dono || (tb === 'historico_turnos' ? x.id : x.sessao_id), l = q.l[x.id];
+      if (!l) { /* aba que o script criou de novo não tem as linhas de antes: não foi ninguém que apagou */ if (!q.faltam.includes(x.id) || (q.criada && R.ms(x[P.quando]) < q.criada)) continue; apagar.push({ tb, x, maq, sid }); if (tb === 'historico_turnos') some.add(x.id); mexidas.add(sid || x.id); continue; }
+      const cel = {}; q.cab.forEach((c, i) => { const k = a.col.find(z => semAcento(z[0]) === semAcento(c)); if (k && cel[k[0]] === undefined) cel[k[0]] = l[i]; }); const r = conferida(tb, x, cel, Object.assign({ aberta }, ctx));
+      if (r.vazia) { apagar.push({ tb, x, maq, sid }); if (tb === 'historico_turnos') some.add(x.id); mexidas.add(sid || x.id); continue; } for (const [col, tx, dig] of r.nao) nao.push({ tb, x, maq, sid, col, tx, dig });
+      const conta = ks => r.dif.filter(d => ks(d[0])).map(([k, era, ficou]) => `${k} de ${era} para ${ficou}`).join('; '), daProd = k => ['Operador', 'Turno', P.op || 'OP', 'Meta por hora'].includes(k) && !P.solto;
+      if (Object.keys(r.linha).length) { mudar.push({ maq, sid, tb, x, cols: r.dif.map(d => d[0]).filter(k => !daProd(k)), fn: 'mudar_linha', v: { tb, lid: x.id, v: r.linha, tx: `${rotulo(tb, x)}: ${conta(k => !daProd(k))}` } }); mexidas.add(sid || x.id); }
+      if (Object.keys(r.turno).length && sid) { const p = prod.get(sid) || { maq, sid, tb, x, cols: [], fn: 'corrigir_turno', v: { turno: sid, tx: '' } }; Object.assign(p, { tb, x, cols: r.dif.map(d => d[0]).filter(daProd) }); Object.assign(p.v, r.turno); p.v.tx = `Turno${x.operador ? ` de ${x.operador}` : ''}, OP ${x.op}: ${conta(daProd)}`; prod.set(sid, p); mexidas.add(sid); }
+    }
+    const vive = z => !some.has(z.sid) || z.tb === 'historico_turnos'; return { mudar: mudar.concat([...prod.values()]).filter(vive), apagar: apagar.filter(vive).map(z => ({ maq: z.maq, sid: z.sid, tb: z.tb, x: z.x, fn: 'apagar_linha', v: { tb: z.tb, lid: z.x.id, tx: rotulo(z.tb, z.x) } })), nao: nao.filter(vive), producoes: mexidas.size, donos: mexidas };
   }
   /* desempenho e refugo para as linhas que entraram antes de essas colunas existirem. Só completa: linha que alguém apagou não volta */
   const completa = hs => ({ aba: ABAS.controle.nome, chave: ABAS.controle.chave, cab: [ABAS.controle.chave, 'Desempenho', '% de refugo'], linhas: hs.map(h => { const l = ABAS.controle.linha(h); return [l[28], l[29], l[30]]; }), muda: true, existe: true });
@@ -655,7 +826,7 @@
     const so = (a, l, nome, tu, meta) => { const cs = [a.chave].concat(v.operador ? nome : [], v.turno_id ? tu : [], v.meta_hora ? meta : []); return cs.length > 1 && l.length ? [{ aba: a.nome, chave: a.chave, cab: cs, linhas: l.map(x => { const y = a.linha(x), c = a.col.map(k => k[0]); return cs.map(k => y[c.indexOf(k)]); }), muda: true, existe: true }] : []; }, op = ['Operador'], dt = ['Data', 'Turno'], meus = tb => ((d && d[tb]) || []).filter(x => x.sessao_id === h.id);
     return so(ABAS.controle, [h], op, dt, ['Desempenho']).concat(so(ABAS.hora, meus('apontamentos_hora'), op, dt, ['Meta por hora', 'Da meta']), so(ABAS.caixas, meus('historico_caixas'), op, dt, []), so(ABAS.paradas, meus('paradas_maquina'), op, dt, []), so(ABAS.manutencao, meus('manutencoes_maquina'), op, ['Turno'], []), { aba: ABAS.registros.nome, chave: null, cab: ABAS.registros.col.map(c => c[0]), linhas: [[h.id, 'historico_turnos', diaNum(R.diaDoH(h)), JSON.stringify(h), d ? cabe(d) : '']] });
   }
-  const comandos = (maq, ops, aparelho) => ({ aba: ABAS.comandos.nome, chave: null, cab: ABAS.comandos.col.map(c => c[0]), linhas: ops.map(o => [serie(o.t), maq, o.fn || o.k + (o.tb ? ' ' + o.tb : ''), JSON.stringify(o), aparelho, o.id]) });
+  const comandos = (maq, ops, aparelho) => ({ aba: ABAS.comandos.nome, chave: null, cab: ABAS.comandos.col.map(c => c[0]), linhas: ops.map(o => [serie(o.t), maq, o.fn || o.k + (o.tb ? ' ' + o.tb : ''), JSON.stringify(o).slice(0, 45000), aparelho, o.id]) });
 
   /* ---------- cadastros: da planilha para o app. Quem digita na planilha escreve de vários jeitos, então aqui se aceita quase tudo ---------- */
   const semAcento = v => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' '), chaveDe = v => semAcento(v).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'sem-nome';
@@ -752,7 +923,7 @@
     return null;
   }
 
-  const A = { ESQUEMA, ABAS, FORMATO, TIPOS, METAS, textoMetas, textoImpressao, definicoes, mudancas, completa, correcao, comandos, textoTurno, leTurno, turnoRh, bonito, leCadastros, paraPlanilha, detalhe, serie, soDia, soHora, diaNum, semAcento, chaveDe, turnoDe, nro, txt };
+  const A = { ESQUEMA, ABAS, FORMATO, TIPOS, METAS, textoMetas, textoImpressao, definicoes, mudancas, saidas, vigiadas, VIGIA, TAB, conferida, confronta, diaDaLinha, horaDaLinha, rotulo, detalhe, completa, correcao, comandos, textoTurno, leTurno, turnoRh, bonito, leCadastros, paraPlanilha, serie, soDia, soHora, diaNum, semAcento, chaveDe, turnoDe, nro, txt };
   if (typeof module !== 'undefined' && module.exports) module.exports = A; else raiz.Abas = A;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -853,10 +1024,10 @@
   function donoDe(tb, x) { for (const m of maquinas()) if (visao(m.id)[tb].some(q => q.id === x.id)) return m.id; return idDe(x.maquina); }
 
   /* ---------- gravar: vale na tela na hora e vai para a planilha em seguida ---------- */
-  function grava(maq, op) {
+  function grava(maq, op, extra) {
     if (!maq) return { data: null, error: { code: 'maquina', message: 'Esta injetora não está mais na lista.' } }; if (velho()) return { data: null, error: { code: 'versao', message: 'Este app está desatualizado. Atualize para continuar.' } }; if (op.v) op.v = limpa(op.v);
-    Object.assign(op, { id: op.id || uid(), t: Math.max(agora(), ultT[maq] || 0) }); const r = R.aplicar(clona(visao(maq)), op); if (!r.ok) return { data: null, error: { code: r.codigo || 'recusado', message: r.erro } };
-    ultT[maq] = op.t; const item = { maq, op }; B.fila.push(item); G.poe('fila', op.id, item); mudou(); drena(); return { data: null, error: null };
+    Object.assign(op, { id: op.id || uid(), t: Math.max(agora(), ultT[maq] || 0) }); const r = R.aplicar(clona(visao(maq)), op); if (!r.ok) return { data: null, error: { code: r.codigo || 'recusado', message: r.erro } }; if (r.repetido) return { data: null, error: null };
+    ultT[maq] = op.t; const item = Object.assign({ maq, op }, extra ? { extra } : {}); B.fila.push(item); G.poe('fila', op.id, item); mudou(); drena(); return { data: null, error: null };
   }
   function tira(lote) { B.fila = B.fila.filter(x => !lote.includes(x)); G.tira('fila', lote.map(x => x.op.id)); }
   const recusa = (x, erro) => { for (const f of recusas) f(x, erro); };
@@ -865,10 +1036,10 @@
     try {
       while (B.fila.length && B.ligado !== false) {
         const id = B.fila[0].maq, lote = B.fila.filter(x => x.maq === id).slice(0, 40), v = docs[id] ? docs[id].v : 0, antes = doBanco(id), novo = clona(antes), res = lote.map(x => R.aplicar(novo, x.op)), certos = lote.filter((x, k) => res[k].ok && !res[k].repetido);
-        const fim = () => { tira(lote); lote.forEach((x, k) => { if (!res[k].ok) recusa(x, res[k].erro); }); mudou(); }; if (!certos.length) { fim(); continue; }
+        const fim = () => { tira(lote); lote.forEach((x, k) => { /* o que veio da planilha se resolve por lá: a linha volta ao que era e a célula diz por quê */ if (!res[k].ok && !(x.op.v && x.op.v.quem === 'planilha')) recusa(x, res[k].erro); }); mudou(); }; if (!certos.length) { fim(); continue; }
         /* as linhas saem do estado inteiro; só depois ele é enxugado para guardar */
-        const saem = A.mudancas(antes, novo).concat(A.comandos(novo.maquina, certos.map(x => x.op), aparelho)), j = JSON.stringify(R.enxuga(novo, agora())); let r; B.gravando = true; emite();
-        try { r = await pede('gravar', { base, docs: [{ id, v, j }], linhas: saem }); } catch (e) { r = { rede: 1, msg: e.estranho ? e.message : '' }; }
+        const manda = B.script >= 4, sai = A.saidas(antes, novo), mais = certos.map(x => x.extra).filter(Boolean), saem = A.mudancas(antes, novo, { manda }).concat(...mais.map(x => x.linhas || []), A.comandos(novo.maquina, certos.map(x => x.op), aparelho)), j = JSON.stringify(R.enxuga(novo, agora())); let r; B.gravando = true; emite();
+        try { r = await pede('gravar', Object.assign({ base, docs: [{ id, v, j }], linhas: saem }, manda ? { tirar: sai.tirar.concat(...mais.map(x => x.tirar || [])), esconde: sai.esconde.concat(...mais.map(x => x.esconde || [])) } : {})); } catch (e) { r = { rede: 1, msg: e.estranho ? e.message : '' }; }
         if (r.ok) { bem(); regServidor = Math.max(regServidor, r.reg || 0); recebe(id, { v: r.v[id], j }); fim(); continue; }
         if (r.conflito) { bem(); for (const k in r.docs) recebe(k, r.docs[k], true); mudou(); continue; }
         if (r.erro === 'codigo') { desliga('codigo'); break; } if (r.erro === 'base') { await abreNaPlanilha(); continue; }
@@ -902,12 +1073,13 @@
     if (d.j == null) { delete docs[id]; G.tira('docs', id); return true; }
     let e; try { e = JSON.parse(d.j); } catch (x) { return false; } docs[id] = { v: d.v, e: Object.assign(R.vazio(e.maquina), e) }; G.poe('docs', id, { id, v: d.v, j: d.j });
     /* quem encerrou vai para o histórico deste aparelho antes de sair do estado da injetora */
-    for (const h of e.historico_turnos) hist.historico_turnos.l.set(h.id, h); return true;
+    for (const m of e.mexidas || []) for (const h of (m.linhas && m.linhas.historico_turnos) || []) { hist.historico_turnos.l.delete(h.id); delete detalhes[h.id]; } for (const h of e.historico_turnos) hist.historico_turnos.l.set(h.id, h); return true;
   }
   function recebeCad(c) { cad = { v: c.v, d: A.leCadastros(c.t) }; R.poeTurnos(cad.d.turnos.filter(t => !t.fora)); for (const k in vazios) delete vazios[k]; G.poe('cfg', 'cad', c); ger++; }
   function recebeTudo(r) {
     if (r.base && base && r.base !== base) { for (const id in docs) delete docs[id]; for (const id in guardado) delete guardado[id]; G.limpa('docs'); esqueceHistorico(); }
-    if (r.base && r.base !== base) { base = r.base; G.poe('cfg', 'base', base); } for (const id in r.docs) recebe(id, r.docs[id]); if (r.cad) recebeCad(r.cad); if (r.reg) regServidor = r.reg; B.script = r.s || 1; mudou(); confere();
+    if (r.base && r.base !== base) { base = r.base; G.poe('cfg', 'base', base); } for (const id in r.docs) recebe(id, r.docs[id]); if (r.cad) recebeCad(r.cad); if (r.reg) regServidor = r.reg; const era = B.script; B.script = r.s || 1; mudou(); confere(); if (r.mx) mexeram(r.mx);
+    /* colaram o script novo com o app aberto: abre de novo, para ele saber que abas vigiar */ if (era && era < 4 && B.script >= 4) abreNaPlanilha();
   }
   /* a planilha acabou de responder: estado e cadastros deste aparelho são os de agora. É a hora de acertar o que depende dos dois */
   const confere = () => { for (const f of conferiu) try { f(); } catch (x) { console.error(x); } };
@@ -918,10 +1090,69 @@
   let relogioC = null, consultando = false, ruins = 0; B.ritmo = () => 20000;
   async function consulta() {
     if (consultando || !cfg || B.ligado === false || !B.pronto) return; consultando = true;
-    try { const vs = {}; for (const id in docs) vs[id] = docs[id].v; const r = await pede('novo', { base, cv: cad.v, vs }, 30); if (r.erro === 'codigo') desliga('codigo'); else if (r.erro) { ruins++; if (!B.fila.length && ruins > 2 && r.erro !== 'ocupado') mal(r); } else { ruins = 0; if (!B.fila.length) bem(); recebeTudo(r); if (B.ligado !== true) { B.ligado = true; emite(); } mandaFotos(); } }
+    try { const vs = {}; for (const id in docs) vs[id] = docs[id].v; const r = await pede('novo', { base, cv: cad.v, vs, mx: 1 }, 30); if (r.erro === 'codigo') desliga('codigo'); else if (r.erro) { ruins++; if (!B.fila.length && ruins > 2 && r.erro !== 'ocupado') mal(r); } else { ruins = 0; if (!B.fila.length) bem(); recebeTudo(r); if (B.ligado !== true) { B.ligado = true; emite(); } mandaFotos(); } }
     catch (e) { ruins++; if (ruins > 1 && !B.fila.length) mal({ rede: 1, msg: e.estranho ? e.message : '' }); } finally { consultando = false; agenda(); }
   }
   const agenda = () => { clearTimeout(relogioC); relogioC = setTimeout(consulta, document.hidden ? 90000 : Math.min(60000, B.ritmo() * 1.6 ** Math.min(ruins, 4))); };
+
+  /* ---------- a planilha também manda ----------
+     Alguém mudou ou apagou uma linha direto na planilha. O script avisa, e um aparelho de cada vez pega as linhas, compara com o que o app tem e lança a diferença como um
+     comando qualquer: vale para todos e fica na lista do que foi mexido. O que é de hoje qualquer aparelho faz; turno de outro dia só existe na planilha, então espera um Admin
+     aberto. Mexida grande demais para ser de propósito não entra sozinha: o Admin pergunta antes. */
+  const MUITAS = 3, DIAS = 35, PERTO = 3, voltou = new Map(); let conferindo = false, vistoU = -1; B.mexida = null;
+  function mexeram(mx) { if (mx.vez) conferePlanilha({ vez: mx.vez, u: mx.u }); else if (B.senha && mx.u !== vistoU) conferePlanilha({ u: mx.u }); }
+  const contexto = () => { const v = new Set(); return { pessoas: cad.d.operadores.concat(cad.d.responsaveis).filter(p => !v.has(p.id) && v.add(p.id)), ordens: cad.d.ordens_producao, motivos: cad.d.motivos }; };
+  function deHoje(pula) { const l = []; for (const id in docs) { if (B.fila.some(x => x.maq === id)) { pula.add(id); continue; } const e = docs[id].e, abertas = new Set(e.producoes_ativas.map(s => s.id)); for (const tb of A.VIGIA) for (const x of e[tb] || []) if (!(e.so_app && A.diaDaLinha(tb, x) <= e.so_app)) l.push({ tb, x, maq: id, aberta: abertas.has(x.sessao_id) }); } return l; }
+  /* os turnos que já saíram do estado: a linha de cada um nas últimas semanas, e o hora a hora dos últimos dias */
+  async function deAntes(velhos) {
+    const hoje = R.diaDaMaquina(agora()), de = hoje - DIAS * R.DIA; if (precisa('historico_turnos', de) !== 'pronto') return null; const aqui = new Set(); for (const id in docs) for (const h of docs[id].e.historico_turnos) aqui.add(h.id);
+    const l = [...hist.historico_turnos.l.values()].filter(h => h && h.id && !aqui.has(h.id) && R.diaDoH(h) >= de - 3 * R.HORA && !(R.diaDoH(h) <= ((docs[idDe(h.maquina)] || { e: {} }).e.so_app || 0))), novos = l.filter(h => R.diaDoH(h) >= hoje - PERTO * R.DIA - 3 * R.HORA); await buscaDetalhes(novos.map(h => h.id));
+    const r = []; for (const h of l) { const maq = idDe(h.maquina) || A.chaveDe(h.maquina); velhos.set(h.id, { h, maq }); r.push({ tb: 'historico_turnos', x: h, maq, dono: h.id }); } for (const h of novos) { const d = detalhes[h.id] && detalhes[h.id].j; if (d) for (const tb of ['apontamentos_hora', 'historico_caixas', 'paradas_maquina', 'manutencoes_maquina']) for (const x of d[tb] || []) r.push({ tb, x, maq: velhos.get(h.id).maq, dono: h.id }); } return r;
+  }
+  async function buscaDetalhes(ids) { const faltam = ids.filter(id => !(detalhes[id] && detalhes[id].j)); for (let i = 0; i < faltam.length; i += 40) { const r = await pede('detalhes', { senha: B.senha, ids: faltam.slice(i, i + 40) }, 90); if (r.erro) throw new Error(r.erro); for (const id in r.d) if (r.d[id]) detalhes[id] = { j: JSON.parse(r.d[id]), erro: false }; } }
+  /* o turno antigo vira uma injetora de mentira, só com ele: a regra é a mesma de hoje, e o que muda nela é o que vai para a planilha */
+  function noAntigo(maq, nome, h, ops) {
+    const d = (h && detalhes[h.id] && detalhes[h.id].j) || {}, e1 = R.vazio(nome); if (h) e1.historico_turnos = [clona(h)]; for (const tb of ['apontamentos_hora', 'historico_caixas', 'paradas_maquina', 'manutencoes_maquina']) e1[tb] = clona(d[tb] || []); const e2 = clona(e1), feitos = [], ruins = []; for (const o of ops) { if (o.mexida) e2.mexidas = (e2.mexidas || []).concat(clona(o.mexida)); const r = R.aplicar(e2, clona(o.op)); (r.ok ? feitos : ruins).push(Object.assign({ erro: r.erro }, o)); }
+    if (!feitos.length) return { ruins }; const f1 = R.feitasPorOrdem(e1), f2 = R.feitasPorOrdem(e2), dif = {}; for (const op of new Set(Object.keys(f1).concat(Object.keys(f2)))) { const n = (f2[op] || 0) - (f1[op] || 0); if (n) dif[op] = n; } const volta = feitos.find(o => o.mexida), s = A.saidas(e1, e2);
+    const g = grava(maq, { k: 'rpc', fn: 'acertar_antigo', v: Object.assign({ id: uid(), quem: ops[0].op.v.quem, dif }, volta ? { desfeito: volta.mexida.id, em: agora() } : { mexidas: (e2.mexidas || []).map(m => Object.assign(m, { dia: h ? R.diaDoH(h) : null, antigo: h ? h.id : null })) }) }, { linhas: A.mudancas(e1, e2, { manda: true }), tirar: s.tirar, esconde: s.esconde }); if (g.error) return { ruins: ops.map(o => Object.assign({ erro: g.error.message }, o)) };
+    for (const id of s.esconde) { hist.historico_turnos.l.delete(id); delete detalhes[id]; } for (const n of e2.historico_turnos) { hist.historico_turnos.l.set(n.id, n); detalhes[n.id] = { j: A.detalhe(e2, n), erro: false }; } mudou(); return { ruins };
+  }
+  const linhasDe = (l, cols) => { const m = new Map(); for (const { tb, x, col } of l) { const a = A.ABAS[A.TAB[tb]], cab = a.col.map(c => c[0]), cs = cols ? [a.chave, col] : cab, k = a.nome + (cols ? '|' + col : ''), v = a.linha(x), g = m.get(k) || { aba: a.nome, chave: a.chave, cab: cs, linhas: [], muda: true }; if (cols) g.existe = true; g.linhas.push(cs.map(c => v[cab.indexOf(c)])); m.set(k, g); } return [...m.values()]; };
+  const saiuDaFila = async (ids, ms) => { const ate = Date.now() + ms; while (B.fila.some(x => ids.includes(x.op.id))) { if (Date.now() > ate) return false; await espera(250); } return true; };
+  async function conferePlanilha(o) {
+    if (conferindo || B.script < 4 || B.ligado !== true || !B.pronto || velho()) return; conferindo = true; let certo = false;
+    try { for (let k = 0; k < 3 && !certo; k++) { if (k) { await espera(2000); await consulta(); } certo = await umaConferida(o); } if (certo && B.senha) vistoU = o.u; } catch (x) { /* sem internet ou planilha ocupada: a vez passa para outro aparelho, e este tenta de novo na próxima */ } finally { conferindo = false; }
+  }
+  async function umaConferida(o) {
+    const pula = new Set(), velhos = new Map(); let itens = deHoje(pula), antes = null; if (B.senha) { antes = await deAntes(velhos); if (antes) itens = itens.concat(antes); else if (!o.vez) return false; }
+    const abas = A.VIGIA.map(tb => { const a = A.ABAS[A.TAB[tb]]; return { aba: a.nome, chave: a.chave, ids: [...new Set(itens.filter(x => x.tb === tb).map(x => x.x.id))] }; }).filter(q => q.ids.length); if (!abas.length) { if (o.vez && !pula.size) await pede('gravar', { base, docs: [], linhas: [], visto: o.vez }); return !pula.size; }
+    const r = await pede('linhas', { abas }, 60); if (r.erro) throw new Error(r.erro); if (r.base !== base) return false;
+    /* alguém gravou no meio: essa injetora fica para a próxima volta, com o estado novo */ for (const id in docs) if (r.v[id] !== docs[id].v) pula.add(id); const c = A.confronta(itens.filter(x => velhos.has(x.dono) || !pula.has(x.maq)), r.abas, contexto()), chave = [...c.donos].sort().join();
+    /* linha que já faltava antes de a planilha mandar no app foi apagada quando isso não valia nada: também pergunta */
+    const antes1 = !!r.desde && c.apagar.some(x => A.horaDaLinha(x.tb, x.x) < r.desde), pergunta = (c.producoes > MUITAS || antes1) && o.sim !== chave;
+    if (pergunta) { B.mexida = B.senha ? { chave, antes: antes1 && c.producoes <= MUITAS, u: o.u, producoes: c.producoes, mudar: c.mudar, apagar: c.apagar, itens: itens.filter(x => c.donos.has(x.dono || (x.tb === 'historico_turnos' ? x.x.id : x.x.sessao_id) || x.x.id)), velhas: !!c.apagar.length && !c.mudar.length && c.apagar.every(x => A.diaDaLinha(x.tb, x.x) < R.diaDaMaquina(agora())) } : null; mudou(); }
+    else { if (B.mexida) { B.mexida = null; mudou(); } const ids = [], nao = c.nao.slice(), limpa = [], porVelho = new Map(), falhou = (q, erro) => { for (const col of q.cols || []) nao.push({ tb: q.tb, x: q.x, sid: q.sid, col, tx: erro, dig: 'recusado' }); };
+      for (const q of c.mudar.concat(c.apagar)) { const v = Object.assign({ quem: 'planilha' }, q.v), w = velhos.get(q.sid); if (w) { const l = porVelho.get(q.sid) || []; l.push({ q, op: { id: uid(), t: agora(), k: 'rpc', fn: q.fn, v: Object.assign({ id: uid() }, v) } }); porVelho.set(q.sid, l); continue; } const id = `pl${docs[q.maq].v}.${q.fn.slice(0, 2)}.${q.v.lid || q.v.turno}`, g = grava(q.maq, { id, k: 'rpc', fn: q.fn, v: Object.assign({ id }, v) }); if (g.error) falhou(q, g.error.message); else { ids.push(id); if (q.fn === 'mudar_linha') for (const col of q.cols) limpa.push({ tb: q.tb, x: q.x, col }); } }
+      if (porVelho.size) { await buscaDetalhes([...porVelho.keys()]); for (const [sid, l] of porVelho) { const w = velhos.get(sid); for (const z of noAntigo(w.maq, w.h.maquina, w.h, l).ruins) falhou(z.q, z.erro); } }
+      /* o que não deu: a célula volta ao que era, com a explicação na nota. O mesmo valor na mesma célula, no máximo uma vez por minuto */
+      const ch = z => [z.tb, z.x.id, z.col, z.dig].join('|'), novos = nao.filter(z => !(agora() - (voltou.get(ch(z)) || 0) < 60000) && voltou.set(ch(z), agora())), nota = (z, tx) => ({ aba: A.ABAS[A.TAB[z.tb]].nome, chave: A.ABAS[A.TAB[z.tb]].chave, id: z.x.id, coluna: z.col, nota: tx }); const foi = await saiuDaFila(ids, 40000);
+      if (o.vez || novos.length) { const g = await pede('gravar', Object.assign({ base, docs: [], linhas: linhasDe(novos, true), notas: novos.filter(z => z.tx).slice(0, 60).map(z => nota(z, `O app não mudou: ${z.tx}${z.dig && z.dig !== 'recusado' ? ` Estava escrito ${z.dig}.` : ''}`)).concat(limpa.slice(0, 20).map(z => nota(z, ''))) }, o.vez && foi && !pula.size ? { visto: o.vez } : {}), 60); if (g.erro) throw new Error(g.erro); } }
+    if (o.vez && pergunta) await pede('gravar', { base, docs: [], linhas: [], visto: o.vez }); return !pula.size && (!B.senha || !!antes);
+  }
+  /* o Admin respondeu sobre a mexida grande: leva para o app, põe de volta na planilha ou deixa as velhas só no app */
+  async function resolveMexida(q) {
+    const m = B.mexida; if (!m) return ''; while (conferindo) await espera(200); B.ocupado = true; emite();
+    try { if (q === 'app') { conferindo = true; try { await umaConferida({ u: m.u, sim: m.chave }); } finally { conferindo = false; } return B.mexida ? 'Mudou mais alguma coisa na planilha enquanto isso. Confira de novo.' : ''; }
+      if (q === 'guarda') { const ate = {}; for (const x of m.apagar) ate[x.maq] = Math.max(ate[x.maq] || 0, A.diaDaLinha(x.tb, x.x)); for (const id in ate) grava(id, { k: 'rpc', fn: 'guardar_no_app', v: { ate: ate[id] } }); B.mexida = null; return ''; }
+      const l = m.itens; for (let i = 0; i < l.length; i += 200) { const g = await pede('gravar', { base, docs: [], linhas: linhasDe(l.slice(i, i + 200)) }, 90); if (!g.ok) return DIZ[g.erro] || g.msg || 'A planilha recusou.'; } B.mexida = null; return ''; } catch (x) { return 'Sem internet. Tente de novo quando a planilha responder.'; } finally { B.ocupado = false; mudou(); }
+  }
+  /* tudo o que mudou depois de lançado, nos últimos três dias: o mais novo primeiro */
+  const mexidas = () => Object.keys(docs).flatMap(id => (visao(id).mexidas || []).map(m => Object.assign({ maq: id, maquina: nomeDe(id) }, m))).sort((a, b) => b.t - a.t);
+  async function desfaz(m) {
+    if (!m.antigo) return grava(m.maq, { k: 'rpc', fn: 'desfazer', v: { id: uid(), mexida: m.id } }); const nega = t => ({ data: null, error: { message: t } }), h = hist.historico_turnos.l.get(m.antigo) || null; if (!B.senha) return nega('Entre no Admin de novo.');
+    try { if (h) await buscaDetalhes([h.id]); } catch (x) { return nega('Sem internet. O turno é de outro dia e está na planilha.'); } const era = (visao(m.maq).mexidas || []).find(x => x.id === m.id); if (!era || !era.linhas) return nega('Isto não dá mais para desfazer.'); if (!h && !era.linhas.historico_turnos) return nega('O turno desta linha não está mais no app.');
+    const r = noAntigo(m.maq, m.maquina, h, [{ mexida: era, op: { id: uid(), t: agora(), k: 'rpc', fn: 'desfazer', v: { id: uid(), mexida: m.id } } }]); return r.ruins.length ? nega(r.ruins[0].erro) : { data: m, error: null };
+  }
 
   /* ---------- ligar o aparelho na planilha ---------- */
   const EXEC = /^https:\/\/script\.google\.com\/(?:a\/(?:macros\/)?[^/]+\/)?macros\/s\/([\w-]+)\/exec$|^https:\/\/script\.google\.com\/a\/macros\/[^/]+\/s\/([\w-]+)\/exec$|^http:\/\/localhost:\d+\/[\w/-]*exec$/;
@@ -933,11 +1164,11 @@
   function desliga(motivo) { B.ligado = false; B.motivo = motivo; emite(); }
   async function ligar(link, codigo) {
     const url = arrumaLink(link), c = arrumaCodigo(codigo); if (!url) return 'Esse não é o link do App da Web. Ele começa com https://script.google.com e termina em /exec.'; if (c.length < 4) return 'Digite o código dos tablets.'; const novo = { url, codigo: c }, outra = cfg && cfg.url !== url;
-    if (outra && B.fila.length + B.fotos.length) return `Ainda há ${B.fila.length ? `${B.fila.length} lançamentos` : `${B.fotos.length} fotos`} deste aparelho para gravar na planilha de antes. Espere irem.`; let r; try { r = await pede('abrir', { esquema: A.ESQUEMA, abas: A.definicoes(), vs: {}, link: url }, 90, novo); } catch (e) { return e.estranho ? 'Esse link não respondeu como a planilha do terminal. Confira se o acesso está como Qualquer pessoa.' : 'Não consegui falar com a planilha. Confira a internet e o link.'; }
+    if (outra && B.fila.length + B.fotos.length) return `Ainda há ${B.fila.length ? `${B.fila.length} lançamentos` : `${B.fotos.length} fotos`} deste aparelho para gravar na planilha de antes. Espere irem.`; let r; try { r = await pede('abrir', { esquema: A.ESQUEMA, abas: A.definicoes(), vigia: A.vigiadas(), vs: {}, link: url }, 90, novo); } catch (e) { return e.estranho ? 'Esse link não respondeu como a planilha do terminal. Confira se o acesso está como Qualquer pessoa.' : 'Não consegui falar com a planilha. Confira a internet e o link.'; }
     if (r.erro) return DIZ[r.erro] || r.msg || 'A planilha recusou.'; if (outra) { B.senha = ''; B.planilha = ''; } cfg = novo; await G.poe('cfg', 'planilha', cfg); B.ligado = true; B.motivo = ''; recebeTudo(r); B.pronto = true; mudou(); confere(); drena(); agenda(); return '';
   }
   async function abreNaPlanilha() {
-    const vs = {}; for (const id in docs) vs[id] = docs[id].v; let r; try { r = await pede('abrir', { esquema: A.ESQUEMA, abas: A.definicoes(), base, cv: cad.v, vs, link: cfg.url }, 90); } catch (e) { mal({ rede: 1, msg: e.estranho ? e.message : '' }); return false; }
+    const vs = {}; for (const id in docs) vs[id] = docs[id].v; let r; try { r = await pede('abrir', { esquema: A.ESQUEMA, abas: A.definicoes(), vigia: A.vigiadas(), base, cv: cad.v, vs, link: cfg.url }, 90); } catch (e) { mal({ rede: 1, msg: e.estranho ? e.message : '' }); return false; }
     if (r.erro === 'codigo') { desliga('codigo'); return false; } if (r.erro) { mal(r); return false; } bem(); B.ligado = true; recebeTudo(r); if (!B.pronto) { B.pronto = true; mudou(); confere(); } return true;
   }
   async function abrir() {
@@ -980,6 +1211,11 @@
     try { for (let i = 0; i < hs.length; i += 100) { const r = await pede('gravar', { base, docs: [], linhas: [A.completa(hs.slice(i, i + 100))] }, 90); if (!r.ok) throw new Error(r.erro); } if (alvo === base) G.poe('cfg', 'completou', base); } catch (e) { completou = era; }
   }
   /* corrigir quem fez, o turno ou a meta. O que é de hoje ainda está no estado da injetora e segue a regra de sempre; o de outro dia só existe na planilha */
+  async function corrigeLinhas(h, ops) {
+    const nega = m => ({ data: null, error: { message: m } }), id = idDe(h.maquina), e = id && visao(id); if (!B.senha) return nega('Entre no Admin de novo.'); if (e && e.historico_turnos.concat(e.producoes_ativas).some(x => x.id === h.id)) { /* confere todos antes de lançar o primeiro */ const c = clona(e); for (const o of ops) { const r = R.aplicar(c, { id: uid(), t: agora(), k: 'rpc', fn: o.fn, v: Object.assign({ id: uid() }, clona(o.v)) }); if (!r.ok) return nega(r.erro); } for (const o of ops) { const r = grava(id, { k: 'rpc', fn: o.fn, v: Object.assign({ id: uid(), quem: 'admin' }, o.v) }); if (r.error) return r; } return { data: h, error: null }; }
+    if (B.script < 4) return nega('Turno de outro dia só muda com o script novo colado na planilha.'); B.ocupado = true; emite();
+    try { await buscaDetalhes([h.id]); const w = hist.historico_turnos.l.get(h.id); if (!w) return nega('Este turno não está mais no app.'); const r = noAntigo(id || A.chaveDe(h.maquina), h.maquina, w, ops.map(o => ({ op: { id: uid(), t: agora(), k: 'rpc', fn: o.fn, v: Object.assign({ id: uid(), quem: 'admin' }, o.v) } }))); return r.ruins.length ? nega(r.ruins[0].erro) : { data: h, error: null }; } catch (x) { return nega(DIZ[x.message] || 'Sem internet. A correção só grava com a planilha respondendo.'); } finally { B.ocupado = false; mudou(); }
+  }
   async function corrigeTurno(h, v) {
     const nega = m => ({ data: null, error: { message: m } }), id = idDe(h.maquina), e = id && visao(id); if (!B.senha) return nega('Entre no Admin de novo.');
     if (e && e.historico_turnos.concat(e.producoes_ativas).some(x => x.id === h.id)) return B.rpc('corrigir_turno', Object.assign({ maquina: h.maquina, turno: h.id }, v));
@@ -995,7 +1231,7 @@
   function mudou() { ger++; emite(); }
 
   Object.assign(B, {
-    abrir, ligar, agora, visao, maquinas, idDe, tabela: linhas, from: tb => new Consulta(tb), precisa, detalhe, corrigeTurno, entrarAdmin, sairAdmin: () => { B.senha = ''; }, convite, tentar: acorda, velho, link: () => (cfg ? cfg.url : ''), aparelho: () => aparelho, relogioErrado: () => Math.abs(desvio) > 5 * R.MIN, pelaMetade: () => cad.d.pela_metade || [], guardaFoto, verFoto, comandoRh, rhEm: () => cad.d.rh_em || '', novoId: uid, /* muda a cada dado novo: serve para não refazer conta grande à toa */ vez: () => ger,
+    abrir, ligar, agora, visao, maquinas, idDe, tabela: linhas, from: tb => new Consulta(tb), precisa, detalhe, corrigeTurno, corrigeLinhas, mexidas, desfaz, resolveMexida, conferir: () => conferePlanilha({ u: vistoU }), entrarAdmin, sairAdmin: () => { B.senha = ''; }, convite, tentar: acorda, velho, link: () => (cfg ? cfg.url : ''), aparelho: () => aparelho, relogioErrado: () => Math.abs(desvio) > 5 * R.MIN, pelaMetade: () => cad.d.pela_metade || [], guardaFoto, verFoto, comandoRh, rhEm: () => cad.d.rh_em || '', novoId: uid, /* muda a cada dado novo: serve para não refazer conta grande à toa */ vez: () => ger,
     /* o que mexe na produção passa por aqui: uma regra só, conferida de novo sobre o que estiver na planilha */
     rpc: async (fn, v) => { const id = idDe(v.maquina); if (!id) return { data: null, error: { code: 'maquina', message: 'Máquina não encontrada.' } }; const val = Object.assign({ id: uid(), apontamento_id: uid(), pausa_id: uid() }, v), r = grava(id, { k: 'rpc', fn, v: val }); return r.error ? r : { data: val, error: null }; },
     ouvir: f => ouvintes.add(f), aoConferir: f => conferiu.add(f), aoRecusar: f => recusas.add(f)
@@ -1077,7 +1313,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    se mudou, baixa tudo por trás, confere arquivo por arquivo e só então avisa na tela. Quem está usando escolhe a hora de tocar em Atualizar. */
 (function (raiz) {
   'use strict';
-  const ouvintes = new Set(), avisa = () => { for (const f of ouvintes) f(); }, V = { atual: '2026-12-28 12:19' }; let nova = false, falha = '', reg = null, pedido = null, aplicando = false;
+  const ouvintes = new Set(), avisa = () => { for (const f of ouvintes) f(); }, V = { atual: '2026-12-28 13:49' }; let nova = false, falha = '', reg = null, pedido = null, aplicando = false;
   addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); pedido = ev; avisa(); }); addEventListener('appinstalled', () => { pedido = null; avisa(); });
   const achou = () => { if (!nova) { nova = true; falha = ''; avisa(); } };
   function olha(w) { if (!w) return; const v = () => { if (w.state === 'installed' && navigator.serviceWorker.controller) achou(); }; w.addEventListener('statechange', v); v(); }
@@ -1298,7 +1534,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     return tag('', kg(b.kg), f, b.acaba >= fim && q.t < fim ? 'Dá até o fim do turno' : `Dá até umas ${hm(em5(b.acaba))}`, `mais ${int(b.injetadas)} injetadas`);
   }
   /* com a máquina em pausa, no lugar da borracha fica o motivo e o botão de voltar. O relógio da pausa corre no centro do anel */
-  const fitaPausa = q => `<div class="parou-f">${ic('pausa')}<span><b>${esc(R.motivoDe(q.parada))}</b><span>Parou às ${hm(R.ms(q.parada.iniciado_em))}. A meta não para.</span></span><button class="bt" data-ac="volta-maq">${ic('roda')}Voltar a produzir</button></div>`;
+  const fitaPausa = q => `<div class="parou-f"><button class="parou-i" data-ac="parada-abre" aria-label="Ver o tempo da pausa">${ic('pausa')}<span><b>${esc(R.motivoDe(q.parada))}</b><span>Parou às ${hm(R.ms(q.parada.iniciado_em))}. A meta não para.</span></span></button><button class="bt" data-ac="volta-maq">${ic('roda')}Voltar a produzir</button></div>`;
   const borrachaDe = q => { const o = q.s && ordem(q.s.op), b = q.s && R.borrachaAgora(q.e, q.s, q.t, pesoPeca(o)); return b && b.kg != null ? Object.assign(b, { falta: b.acaba == null ? null : Math.round((b.acaba - q.t) / MIN) }) : null; };
   const borrachaEm = (q, o) => { const b = q.s ? R.borrachaAgora(q.e, q.s, q.t, pesoPeca(o)).kg : R.sobraNaMaquina(q.e); return b == null ? '–' : kg(b); };
   function decorrido(q) { const d = R.relogioHora(q.e, q.s, INTERVALO()); return R.semIntervalos(d, q.t, R.consertos(q.e, q.t)); }
@@ -1371,6 +1607,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       return janela('Por que a máquina parou?', `<p class="sub">Toque no motivo e a contagem começa. A meta continua correndo enquanto a máquina estiver parada.</p><div class="escolhas motivos">${l.map(x => `<button class="escolha${m.mot === x.texto ? ' sel' : ''}" data-ac="parar-mot" data-id="${esc(x.texto)}">${esc(x.texto)}</button>`).join('')}</div>${m.mot === 'Outro' ? `<textarea id="obs" placeholder="O que parou a máquina?">${esc(m.obs)}</textarea>` : ''}${erro(m)}${m.mot === 'Outro' ? `<button class="bt primario grande" data-ac="parar-ok">${ic('pausa')}Começar a pausa</button>` : ''}`);
     },
     conserto(m) { const q = le(U.maq); if (!q.conserto) return janela('Iniciar manutenção', `<p class="sub">O cronômetro para até a máquina voltar.</p><textarea id="obs" placeholder="O que aconteceu com a máquina?">${esc(m.obs)}</textarea>${erro(m)}<button class="bt primario grande" data-ac="conserto-ok">${ic('chave')}Iniciar manutenção</button>`); const c = q.conserto; return janela('Em manutenção', `<div class="parado"><div class="parado-ic">${ic('chave', 'g')}</div><h2>${esc(c.motivo)}</h2><b class="parado-t" data-v="ha-s" data-de="${R.ms(c.iniciado_em)}">${hms(q.t - R.ms(c.iniciado_em))}</b><p>Começou às ${hm(R.ms(c.iniciado_em))}. Esse tempo não conta no desempenho.</p></div><button class="bt primario grande" data-ac="conserto-fim">${ic('certo')}Máquina voltou</button>${sai('Sair desta tela')}`, { trava: true, classe: 'conserto', semTit: true }); },
+    /* a máquina parou com a pessoa nela: a mesma janela da manutenção, com o relógio grande. A diferença é que a meta continua correndo */
+    parada() { const q = le(U.maq), p = q.parada, de = R.ms(p.iniciado_em), tudo = R.tempoParada(q.e, q.s, q.t); return janela('Máquina em pausa', `<div class="parado"><div class="parado-ic">${ic('pausa', 'g')}</div><h2>${esc(R.motivoDe(p))}</h2><b class="parado-t" data-v="ha-s" data-de="${de}">${hms(q.t - de)}</b><p>Parou às ${hm(de)}. A meta continua correndo, e esse tempo conta na sua produção.</p>${tudo - (q.t - de) >= MIN ? `<p>Com as outras, <b>${dur(tudo)}</b> parada neste turno.</p>` : ''}</div><button class="bt primario grande" data-ac="volta-maq">${ic('roda')}Voltar a produzir</button><div class="par"><button class="bt grande sai" data-ac="parada-ver">Ver a produção</button>${sai('Sair')}</div>`, { trava: true, classe: 'pausada', semTit: true }); },
     qual(m) { const o = operadores().find(x => x.id === m.op); return janela(`Onde ${esc(primeiro(o.nome))} vai trabalhar?`, `<div class="col">${abertasDe(o.id).map(x => `<button class="bt primario grande" data-ac="abre-maq" data-id="${x.maq}">Continuar na ${esc(x.nome)}</button>`).join('')}<button class="bt grande" data-ac="qual-outra">Começar em outra injetora</button></div>`); },
     resumo(m) { const h = m.h, p = h.meta_hora * h.duracao_ms > 0 ? Math.round(h.injetadas / (h.meta_hora * h.duracao_ms / R.HORA) * 100) : null, l = R.linhaPlanilha(h), q = le(U.maq); return janela('Turno encerrado', `<div class="res z-${X.zona(p)}">${p == null ? '' : X.medidor(p)}<b>${p == null ? '–' : p + '%'}</b><h2>${esc(h.operador)}</h2><p>${int(h.injetadas)} injetadas, ${int(h.total_produzido)} peças boas e ${int(h.refugo)} de refugo em <b>${R.horas(h.maquina_ms)}</b> de máquina${h.manutencao_ms ? `, com ${dur(h.manutencao_ms)} em manutenção` : ''}${h.paradas && h.paradas.length ? `${h.manutencao_ms ? ' e' : ', com'} ${dur(h.parada_ms)} em pausa` : ''}.</p></div><details class="linha"><summary>Ver a linha que vai para a planilha</summary><dl>${R.COLUNAS.map((c, i) => `<div><dt>${esc(c)}</dt><dd>${l[i] === '' ? '–' : esc(l[i])}</dd></div>`).join('')}</dl></details><div class="col">${PAINEL.includes(U.tela) ? `<button class="bt primario grande" data-ac="inicio">${U.tela === 'responsavel' ? 'Voltar aos chamados' : 'Voltar'}</button>` : `${q.pausadas.map(x => faltaEncerrar(x, q.t) ? `<button class="bt grande" data-ac="falta-enc" data-id="${x.id}">${letra(x.turno_id)}Encerrar o turno de ${esc(primeiro(x.operador))}</button>` : q.s ? '' : `<button class="bt primario grande t${x.turno_id}" data-ac="retomar" data-para="${x.id}">${letra(x.turno_id)}${esc(primeiro(x.operador))} volta a produzir</button>`).join('')}${q.s ? `<button class="bt primario grande t${q.s.turno_id}" data-ac="fecha">${letra(q.s.turno_id)}Continuar com ${esc(primeiro(q.s.operador))}</button>` : '<button class="bt grande" data-ac="inicio">Voltar ao início</button>'}`}</div>`, { trava: true }); },
     maquina(m) {
@@ -1555,7 +1793,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     async resolve(b) { const c = B.tabela('chamados').find(x => x.id === b.dataset.id), q = c && le(B.idDe(c.maquina)), quem = (B.tabela('responsaveis').find(r => turnosDeAgora(B.agora()).some(t => t.id === r.turno_id)) || {}).nome || 'Responsável', junto = !!q && daMaquina(c, q.conserto); if (avisa(await B.from('chamados').update({ status: 'concluido', resolvido_em: R.iso(B.agora()), responsavel_resolveu: quem }).eq('id', b.dataset.id))) return; if (junto) await maquinaVoltou(q, quem); toast(junto ? `Resolvido, e a ${q.nome} saiu da manutenção.` : 'Chamado resolvido.'); if (U.m && U.m.tipo === 'chamar') U.m = null; desenha(); },
     parar: () => abre('parar', { mot: '', obs: '', erro: '' }), 'parar-mot': b => { if (b.dataset.id !== 'Outro') return comecaPausa(b.dataset.id, ''); U.m.mot = 'Outro'; U.m.erro = ''; desenha(); },
     'parar-ok': () => { const m = U.m; if (!m.obs.trim()) { m.erro = 'Escreva o que parou a máquina.'; return desenha(); } return comecaPausa('Outro', m.obs.trim()); },
-    async 'volta-maq'() { const q = le(U.maq), p = q.parada; if (!p || !(await acabaPausa(q))) return; toast(`Produzindo de novo. A máquina ficou ${dur(B.agora() - R.ms(p.iniciado_em))} em pausa.`); desenha(); },
+    'parada-ver': () => { const q = le(U.maq); U.viuPar = q.parada && q.parada.id; U.m = null; desenha(); }, 'parada-abre': () => { U.viuPar = null; desenha(); },
+    async 'volta-maq'() { const q = le(U.maq), p = q.parada; if (!p || !(await acabaPausa(q))) return; if (U.m && U.m.tipo === 'parada') U.m = null; toast(`Produzindo de novo. A máquina ficou ${dur(B.agora() - R.ms(p.iniciado_em))} em pausa.`); desenha(); },
     /* a pausa que virou caso de manutenção acaba quando a manutenção começa: dali para a frente o tempo não conta */
     conserto: () => abre('conserto', { obs: '', erro: '' }),
     async 'conserto-ok'() { const m = U.m, q = le(U.maq); if (!m.obs.trim()) { m.erro = 'Escreva o que aconteceu.'; return desenha(); } if (!(await acabaPausa(q))) return; if (avisa(await B.from('manutencoes_maquina').insert({ sessao_id: q.s.id, maquina: q.nome, motivo: m.obs.trim(), operador: q.s.operador, turno: q.s.turno }))) return; await B.from('maquinas').update({ situacao_manual: 'manutencao' }).eq('id', q.id); desenha(); },
@@ -1585,7 +1824,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   /* saiu sem apontar: o cartão da injetora fica amarelo na tela inicial e o aviso volta a tocar de 5 em 5 minutos, até alguém apontar ou o turno ter acabado há duas horas */
   function lembra() { const id = memo.le('maq'), q = id ? le(id) : null, t = B.agora(); if (avisou == null) avisou = t; if (!venceu(q) || passou(q.s, t) >= 120 || t - avisou < 5 * MIN) return; avisou = t; toca(); }
   function cobra() {
-    if (U.tela === 'inicial' && !U.m) return lembra(); if (U.tela !== 'producao' || U.m || U.tec || !U.maq) return;
+    if (U.tela === 'inicial' && !U.m) return lembra(); if (U.tela !== 'producao' || (U.m && U.m.tipo !== 'parada') || U.tec || !U.maq) return;
     /* a visita não é cobrada. Se o aparelho é o tablet desta injetora e ficou dois minutos sem ninguém tocar, a visita acabou */
     if (U.visita) { if (memo.le('maq') !== U.maq || Date.now() - mexeu.t < 2 * MIN) return; U.visita = null; memo.grava('fora', null); desenha(); }
     const q = le(U.maq); if (!venceu(q)) return; abre(passou(q.s, q.t) > 10 ? 'passou' : 'hora', nova({ cobrado: true })); document.documentElement.classList.add('cobrando'); /* duas horas depois do fim do turno não tem mais ninguém ali: para de tocar, mas a janela continua */ const som1 = () => { const z = U.maq && le(U.maq); if (z && z.s && passou(z.s, z.t) < 120) toca(); }; som1(); alarme = setInterval(som1, 5000);
@@ -1614,8 +1853,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       const j = U.m && U.m.tipo === 'ligar' ? JAN.ligar(U.m) : ''; if (j !== ultimaJ) { poe($('#janela'), j); ultimaJ = j; } return barra(); }
     if (U.tela === 'admin' && !B.senha) { U.tela = 'modo'; hist.length = 0; hist.push('inicial'); U.m = { tipo: 'senha', v: '', erro: 'Entre de novo no Admin.', indo: false }; }
     if ((U.tela === 'producao' || U.tela === 'encerrar') && !(U.maq && le(U.maq).quem) && !(U.m && U.m.tipo === 'resumo')) { if (U.visita) return AC.inicio(); U.tela = 'inicial'; U.m = null; hist.length = 0; memo.grava('maq', null); }
-    const daMaq = !!U.m && ['hora', 'passou', 'trocar', 'pausar', 'parar', 'fim', 'caixa', 'chamar', 'conserto', 'borracha'].includes(U.m.tipo), noPainel = PAINEL.includes(U.tela); if (noPainel && U.visita && !U.m) { U.visita = null; U.maq = memo.le('maq'); }
-    const q = U.maq && (['producao', 'encerrar'].includes(U.tela) || (noPainel && U.visita && daMaq)) ? le(U.maq) : null; if (daMaq && !(U.m.tipo === 'trocar' && U.m.passo === 'quem') && q && !q.s) U.m = null; /* outro aparelho pausou antes: a escolha do motivo não faz mais sentido */ if (U.m && U.m.tipo === 'parar' && q && q.parada) U.m = null; if (q && q.s && q.conserto && !U.m && U.tela === 'producao') U.m = { tipo: 'conserto', obs: '', erro: '' }; if (U.m && U.m.tipo === 'conserto' && U.m.viu && q && !q.conserto) { U.m = null; toast('Máquina liberada. O cronômetro continua de onde parou.', 5000); } else if (U.m && U.m.tipo === 'conserto' && q && q.conserto) U.m.viu = true;
+    const daMaq = !!U.m && ['hora', 'passou', 'trocar', 'pausar', 'parar', 'fim', 'caixa', 'chamar', 'conserto', 'parada', 'borracha'].includes(U.m.tipo), noPainel = PAINEL.includes(U.tela); if (noPainel && U.visita && !U.m) { U.visita = null; U.maq = memo.le('maq'); }
+    const q = U.maq && (['producao', 'encerrar'].includes(U.tela) || (noPainel && U.visita && daMaq)) ? le(U.maq) : null; if (daMaq && !(U.m.tipo === 'trocar' && U.m.passo === 'quem') && q && !q.s) U.m = null; /* outro aparelho pausou antes: a escolha do motivo não faz mais sentido */ if (U.m && U.m.tipo === 'parar' && q && q.parada) U.m = null; if (U.m && U.m.tipo === 'parada' && q && !q.parada) { U.m = null; if (!q.conserto) toast('A máquina voltou da pausa.', 5000); } if (q && q.s && q.parada && !U.m && U.tela === 'producao' && !U.tec && U.viuPar !== q.parada.id) U.m = { tipo: 'parada' }; if (q && q.s && q.conserto && !U.m && U.tela === 'producao') U.m = { tipo: 'conserto', obs: '', erro: '' }; if (U.m && U.m.tipo === 'conserto' && U.m.viu && q && !q.conserto) { U.m = null; toast('Máquina liberada. O cronômetro continua de onde parou.', 5000); } else if (U.m && U.m.tipo === 'conserto' && q && q.conserto) U.m.viu = true;
     r.dataset.tela = U.tela; const h = TELAS[U.tela](), ch = semRelogio(h); if (novo || ch !== ultima) { poe($('#tela'), h, novo); ultima = ch; }
     const j = U.m ? JAN[U.m.tipo](U.m) : '', cj = semRelogio(j); /* só entra deslizando quando abre: a cada tecla ela é refeita, e piscar no meio da digitação atrapalha */ if (cj !== ultimaJ) { $('#janela').toggleAttribute('data-abre', !ultimaJ); poe($('#janela'), j, !ultimaJ); ultimaJ = cj; } const k = U.tec && !U.tec.dentro ? teclado() : ''; if (k !== ultimoK) { $('#teclado').toggleAttribute('data-abre', !ultimoK); poe($('#teclado'), k); ultimoK = k; }
     const dono = U.tela === 'confirmar' ? U.operador && U.operador.turno_id : q && q.quem && q.quem.turno_id; $('#janela').className = $('#teclado').className = dono ? 't' + dono : ''; $('#janela').inert = !!(U.tec && !U.tec.dentro); $('#tela').inert = !!(U.m || (U.tec && !U.tec.dentro)); preenche(); barra(); avisaMeta(U.tela === 'producao' && q ? q.quem : null);
@@ -1910,7 +2149,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const L = linhas(), abertas = filtradas().filter(s => s.aberta).length, fe = filtradas().filter(s => s.esquecido), MAX = 200;
     return `${tit('Planilha', 'As linhas que o terminal grava na aba Controle de produção', `<div class="sec-bt">${B.planilha ? `<a class="bt" href="${esc(B.planilha)}" target="_blank" rel="noopener">${ic('fora')}Abrir a planilha</a>` : ''}<button class="bt" data-ac="copiar" ${L.length ? '' : 'disabled'}>${ic('copiar')}Copiar linhas</button><button class="bt primario" data-ac="baixar" ${L.length ? '' : 'disabled'}>${ic('baixar')}Baixar</button></div>`)}${filtro()}${buscando('historico_turnos', faixa()[0])}
       <p class="dica">${plural(L.length, 'linha', 'linhas')}${abertas ? `. ${plural(abertas, 'turno aberto entra', 'turnos abertos entram')} quando o operador encerrar` : ''}.${L.length > MAX ? ` Mostrando as ${MAX} mais novas; copiar e baixar levam todas.` : ''}</p>${fe.length ? `<p class="nota atencao">${ic('alerta')}<span>Já passou do horário e não encerrou: ${fe.map(s => `<b>${esc(s.operador)}</b>, ${esc(curta(s.maquina))}`).join('; ')}. Sem encerrar, a linha não entra.</span><button class="bt" data-ac="modo-resp">Resolver</button></p>` : ''}
-      ${L.length ? `<div class="rola pl" data-rola="pl"><table class="tb plan"><thead><tr>${R.COLUNAS.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${L.slice(0, MAX).map(({ s, l }) => `<tr class="t${s.turno}">${l.map((v, i) => (i ? `<td${typeof v === 'number' || i > 28 ? ` class="n${i > 28 && v !== '' ? ` pc-z z-${i === 29 ? X.zona(pctUm(s)) : zRef(s.pecas ? s.refugo / s.pecas * 100 : null)}` : ''}"` : ''}>${v === '' ? '<span class="nada">–</span>' : esc(v)}</td>` : `<th>${letra(s.turno)}<span>${esc(v)}</span></th>`)).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="vazio">Nenhum turno encerrado nesse período. A linha entra quando o operador encerra o turno.</p>'}`;
+      ${K.mexidas()}${L.length ? `<div class="rola pl" data-rola="pl"><table class="tb plan"><thead><tr>${R.COLUNAS.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${L.slice(0, MAX).map(({ s, l }) => `<tr class="t${s.turno}">${l.map((v, i) => (i ? `<td${typeof v === 'number' || i > 28 ? ` class="n${i > 28 && v !== '' ? ` pc-z z-${i === 29 ? X.zona(pctUm(s)) : zRef(s.pecas ? s.refugo / s.pecas * 100 : null)}` : ''}"` : ''}>${v === '' ? '<span class="nada">–</span>' : esc(v)}</td>` : `<th>${letra(s.turno)}<span>${esc(v)}</span></th>`)).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="vazio">Nenhum turno encerrado nesse período. A linha entra quando o operador encerra o turno.</p>'}`;
   };
   const csv = sep => [R.COLUNAS].concat(linhas().reverse().map(x => x.l)).map(l => l.map(v => { const t = String(v == null ? '' : v); return sep === '\t' ? t.replace(/[\t\n]/g, ' ') : /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(sep)).join('\r\n');
   Object.assign(AC, {
@@ -1932,21 +2171,6 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const s = sessoes().find(x => x.id === m.id); if (!s) return janela('Turno', '<p class="sub">Este turno não existe mais.</p>'); const ap = B.tabela('apontamentos_hora').filter(a => a.sessao_id === s.id), viva = !s.h && B.maquinas().flatMap(x => B.visao(x.id).producoes_ativas).find(x => x.id === s.id), casas = R.casas({ apontamentos_hora: ap, manutencoes_maquina: B.tabela('manutencoes_maquina').filter(x => x.maquina === s.maquina) }, s.id, viva ? viva.trechos : ((s.h && s.h.trechos) || []).map(([i, f]) => ({ i, f })), K.INTERVALO()), hh = casas.feitas.concat(casas.aberta || []), cxs = B.tabela('historico_caixas').filter(c => c.sessao_id === s.id), de = s.h && s.h.trechos && s.h.trechos.length ? s.h.trechos[0][0] : viva ? viva.trechos[0].i : s.dia, mt = B.tabela('manutencoes_maquina').filter(x => x.maquina === s.maquina && x.operador === s.operador && R.ms(x.iniciado_em) >= de && R.ms(x.iniciado_em) <= (s.fim || B.agora())), p = pctUm(s), det = s.h && !ap.length ? B.detalhe(s.id) : 'pronto';
     return janela(esc(s.operador), `<p class="sub">${esc(R.turnoPorId(s.turno).nome)}, ${esc(s.maquina)}, ${esc(s.peca)}, OP ${esc(s.op)}, ${dm(s.dia)}</p><div class="kpis quatro">${[['Da meta', pc(p)], ['Injetadas', int(s.injetadas)], ['Peças boas', int(s.boas)], ['Refugo', int(s.refugo)], ['Na máquina', R.horas(s.maq)], ['Manutenção', s.mnt ? dur(s.mnt) : '–'], ['Em pausa', s.pau >= MIN ? dur(s.pau) : '–'], ['Meta/h', int(s.meta)]].map(([a, v]) => `<div class="kpi mini"><span>${a}</span><b>${v}</b></div>`).join('')}</div>${det === 'carregando' ? `<p class="busca-h">${ic('novo')}Buscando o hora a hora na planilha…</p>` : det === 'erro' ? `<p class="busca-h ruim">${ic('nuvem')}Não consegui buscar o hora a hora agora.</p>` : ''}
       ${hh.length ? `<h3>Hora a hora</h3><div class="hh">${hh.map(a => { const q = X.pctDe(a); return `<span class="z-${X.zona(q)}" data-dica="${hm(R.ms(a.desde_em))} às ${hm(R.ms(a.registrado_em))}|${int(a.injetadas)} injetadas, ${int(a.refugo)} de refugo${a.caixas ? `|${plural(a.caixas, 'caixa fechada', 'caixas fechadas')} nesse tempo` : ''}${a.motivos.length ? '|' + esc(a.motivos.join(', ')) : ''}"><small>${hm(R.ms(a.registrado_em))}</small><b>${int(a.injetadas)}</b><i class="bolinha z-${X.zona(q)}"></i></span>`; }).join('')}</div>` : ''}${mt.length ? `<h3>Manutenção</h3>${mt.map(x => `<p class="nota">${ic('chave')}<span><b>${esc(x.motivo)}</b>, das ${hm(R.ms(x.iniciado_em))} às ${x.finalizado_em ? hm(R.ms(x.finalizado_em)) : 'agora'}</span></p>`).join('')}` : ''}${s.pausas.length ? `<h3>Pausas</h3>${s.pausas.map(([n, d, q]) => `<p class="nota">${ic('pausa')}<span><b>${esc(n)}</b>, ${dur(d)}${q > 1 ? ` em ${q} vezes` : ''}</span></p>`).join('')}` : ''}${cxs.length ? `<h3>${plural(cxs.length, 'caixa fechada', 'caixas fechadas')}</h3><div class="cxs">${cxs.map(c => `<button class="cx-b" data-ac="ver-caixa" data-id="${esc(c.id)}">Nº ${esc(c.caixa_num)}<span>${int(c.qtd_pecas - c.refugo)} peças, ${hm(R.ms(c.fechado_em))}</span></button>`).join('')}</div>` : ''}${s.h ? `<details class="linha"><summary>Ver a linha que vai para a planilha</summary><dl>${R.COLUNAS.map((c, i) => { const v = R.linhaPlanilha(s.h)[i]; return `<div><dt>${esc(c)}</dt><dd>${v === '' ? '–' : esc(v)}</dd></div>`; }).join('')}</dl></details>` : ''}<div class="par"><button class="bt grande" data-ac="corrige" data-id="${esc(s.id)}">${ic('lapis')}Corrigir</button><button class="bt grande" data-ac="fecha">Fechar</button></div>`, { classe: 'larga alta' });
-  };
-  /* ---------- corrigir um turno ----------
-     A pessoa foi lançada com o nome de outra, ou a ordem estava com a meta errada. Muda no app e na planilha: o turno, o hora a hora, as caixas e as paradas dele.
-     Na produção aberta a meta não se mexe aqui, porque ela segue a da ordem */
-  AC.corrige = b => { const s = sessoes().find(x => x.id === b.dataset.id); if (s) abre('corrige', { id: s.id, volta: U.m && { tipo: U.m.tipo, id: U.m.id }, erro: '', v: { quem: '', turno: String(s.turno), meta: s.meta || '' } }); };
-  const gente = () => K.operadores().slice().sort((a, b) => a.nome.localeCompare(b.nome));
-  JAN.corrige = m => {
-    const s = sessoes().find(x => x.id === m.id); if (!s) return janela('Corrigir turno', '<p class="sub">Este turno não existe mais.</p>'); const l = gente(), agora = l.find(o => o.nome === s.operador), v = m.v, o = !s.h && B.tabela('ordens_producao').find(x => x.op === s.op);
-    return janela('Corrigir turno', `<p class="sub">${esc(s.maquina)}, ${dm(s.dia)}, OP ${esc(s.op)}, no nome de ${esc(s.operador)}. O que mudar aqui muda no app e na planilha: o turno, o hora a hora, as caixas e as paradas.</p><div class="form uma"><label class="cp"><span>Quem fez</span><select id="cr-quem" data-ch="corr" data-k="quem">${opt('', agora ? s.operador : `${s.operador}, como está`, v.quem)}${l.filter(x => x !== agora).map(x => opt(x.id, `${x.nome}${x.enc ? ', encarregado' : ''}`, v.quem)).join('')}</select></label><label class="cp"><span>Turno</span><select id="cr-turno" data-ch="corr" data-k="turno">${turnosCom([s]).map(x => opt(String(x.id), `${x.nome}, ${x.horario}`, v.turno)).join('')}</select></label>${s.h ? `<label class="cp"><span>Meta de injetadas por hora</span><input id="cr-meta" type="number" inputmode="decimal" min="0" data-in="corr" data-k="meta" value="${esc(v.meta)}"></label>` : ''}</div>${s.h ? '' : `<p class="dica">Este turno ainda está aberto: a meta segue a da ordem${o ? `, ${int(o.meta_hora)} por hora` : ''}. Para mudar, edite a ordem.</p>`}${erro(m)}<div class="par"><button class="bt grande" data-ac="fecha">Cancelar</button><button class="bt primario grande" data-ac="corrige-ok">Salvar</button></div>`);
-  };
-  ENT.corr = (x, el) => { if (!U.m || !U.m.v) return; U.m.v[el.dataset.k] = x; U.m.erro = ''; /* a pessoa leva o turno dela junto; quem corrige ainda pode trocar */ if (el.dataset.k === 'quem') { const o = gente().find(p => p.id === x), s = sessoes().find(p => p.id === U.m.id); U.m.v.turno = String(o ? o.turno_id : s.turno); desenha(); } };
-  AC['corrige-ok'] = async () => {
-    const m = U.m, s = sessoes().find(x => x.id === m.id), o = m.v.quem && gente().find(x => x.id === m.v.quem), meta = Number(String(m.v.meta).replace(',', '.')) || 0, tu = Number(m.v.turno), v = {}; if (!s) return;
-    if (o && o.nome !== s.operador) { v.operador = o.nome; v.operador_id = o.id; } if (tu !== s.turno) v.turno_id = tu; if (s.h && meta !== s.meta) { if (!(meta > 0)) { m.erro = 'Informe quantas injetadas por hora.'; return desenha(); } v.meta_hora = meta; } if (!Object.keys(v).length) { m.erro = 'Nada mudou ainda.'; return desenha(); }
-    const r = await B.corrigeTurno(s.h || { id: s.id, maquina: s.maquina }, v); if (r.error) { m.erro = r.error.message; return desenha(); } toast(`Corrigido${v.operador ? `: agora é de ${primeiro(v.operador)}` : ''}${v.meta_hora ? `, com meta de ${int(meta)} por hora` : ''}.`, 4500); U.m = null; if (m.volta && m.volta.tipo) abre(m.volta.tipo, { id: m.volta.id }); else desenha();
   };
   AC['ver-caixa'] = b => { const c = B.tabela('historico_caixas').find(x => x.id === b.dataset.id); if (c) abre('etiqueta', { cx: c.id, d: K.daCaixa(c) }); };
 
@@ -2118,7 +2342,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   });
 
   /* o que a casca do computador (pc.js) e a dashboard (dash.js) usam daqui */
-  K.adm = { A, SEC, NAV, abreTela, CFG, sessoes, soma, taxa, pct, pctUm, rende, comMeta, refPct, zRef, pc, dm, curta, iso, deIso, opt, chip, tit, buscando, inicioDoMes, pelaMetade, turnosCom, anelPct, marcaDe, LETRA_TIPO, filtradas, faixa, filtro, linhas, relogio, rhHora, trabalhando, itensCfg, barraT, faixaT, realDe, gr, ocupada, doRh, dataVersao, aparelhos, idMaq, idTurno, TETO };
+  K.adm = { A, SEC, NAV, abreTela, CFG, sessoes, soma, taxa, pct, pctUm, rende, comMeta, refPct, zRef, pc, dm, curta, iso, deIso, opt, chip, tit, buscando, inicioDoMes, pelaMetade, turnosCom, anelPct, marcaDe, LETRA_TIPO, filtradas, faixa, filtro, linhas, relogio, rhHora, trabalhando, itensCfg, barraT, faixaT, realDe, gr, ocupada, doRh, dataVersao, aparelhos, idMaq, idTurno, pergunta, TETO };
 
   /* ---------- detalhe que segue o ponteiro ---------- */
   const dica = document.createElement('div'); dica.id = 'dica'; document.body.appendChild(dica); let alvo = null;
@@ -2126,6 +2350,74 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const some = () => { alvo = null; dica.classList.remove('vis'); };
   document.addEventListener('pointermove', ev => { if (ev.pointerType === 'touch') return; const el = ev.target.closest && ev.target.closest('[data-dica]'); if (el) mostra(el, ev.clientX, ev.clientY); else if (alvo) some(); });
   document.addEventListener('focusin', ev => { const el = ev.target.closest('[data-dica]'); if (el && el.matches(':focus-visible')) { const r = el.getBoundingClientRect(); mostra(el, r.left, r.bottom - 10); } else some(); }); document.addEventListener('click', some, true); document.addEventListener('scroll', some, true);
+})();
+
+/* ===================== corrige.js ===================== */
+/* Corrigir o que já foi lançado: quem fez, o turno, a ordem, a meta e cada número do hora a hora, das caixas, das pausas e da manutenção. Também apaga, e desfaz.
+   É a mesma regra de quando alguém mexe direto na linha da planilha. */
+(function () {
+  'use strict';
+  const B = window.Banco, R = window.Regras, Ab = window.Abas, { U, AC, JAN, ENT, desenha, vai, kit: K } = window.Terminal, H = K.adm, { esc, int, hm, plural, ic, janela, erro, toast, abre, primeiro } = K, { A, opt, dm, curta, turnosCom, sessoes, pergunta } = H;
+  Object.assign(K.T, { desfaz: '<path d="M8.5 5L4 9.5 8.5 14"/><path d="M4 9.5h10a5.5 5.5 0 010 11h-3.5"/>' });
+  const gente = () => K.operadores().slice().sort((a, b) => a.nome.localeCompare(b.nome)), ordens = () => B.tabela('ordens_producao'), apaga = () => B.script >= 4, falta = () => B.script > 0 && B.script < 4;
+  const TIPO = { hora: 'Contagem', caixa: 'Ao fechar a caixa', pausa: 'Na troca', fim: 'No fim do turno' }, GRUPO = [['apontamentos_hora', 'Hora a hora', 'registrado_em'], ['historico_caixas', 'Caixas', 'fechado_em'], ['paradas_maquina', 'Pausas', 'iniciado_em'], ['manutencoes_maquina', 'Manutenção', 'iniciado_em']];
+  const doTurno = (s, tb, c) => B.tabela(tb).filter(x => x.sessao_id === s.id).sort((a, b) => R.ms(a[c]) - R.ms(b[c])), hora = v => (v ? hm(R.ms(v)) : '');
+  const campos = tb => (tb === 'apontamentos_hora' || tb === 'historico_caixas' ? [['Injetadas', 'injetadas', x => x.injetadas], ['Refugo', 'refugo', x => x.refugo]] : [[tb === 'paradas_maquina' ? 'Parou' : 'Começou', 'das', x => hora(x.iniciado_em)], ['Voltou', 'às', x => hora(x.finalizado_em)]]);
+
+  AC.corrige = b => { const s = sessoes().find(x => x.id === b.dataset.id); if (s) abre('corrige', { id: s.id, volta: U.m && { tipo: U.m.tipo, id: U.m.id }, erro: '', v: { quem: '', turno: String(s.turno), ordem: '', meta: s.meta || '', l: {}, tira: {} } }); };
+  JAN.corrige = m => {
+    const s = sessoes().find(x => x.id === m.id); if (!s) return janela('Corrigir turno', '<p class="sub">Este turno não existe mais.</p>'); const g = gente(), agora = g.find(o => o.nome === s.operador), v = m.v, det = s.h && !B.tabela('apontamentos_hora').some(a => a.sessao_id === s.id) ? B.detalhe(s.id) : 'pronto', velho = s.h && !B.maquinas().some(x => B.visao(x.id).historico_turnos.some(h => h.id === s.id)), so = velho && !apaga(), num = tb => tb === 'apontamentos_hora' || tb === 'historico_caixas';
+    const lin = (tb, x) => { const k = `${tb}|${x.id}`, fora = v.tira[k], tx = tb === 'apontamentos_hora' ? TIPO[x.tipo] || 'Contagem' : tb === 'historico_caixas' ? `Caixa nº ${x.caixa_num}` : R.motivoDe(x); return `<div class="lc${fora ? ' fora' : ''}${num(tb) ? '' : ' hr'}"><span class="lc-t">${num(tb) ? `<b>${hora(tb === 'apontamentos_hora' ? x.registrado_em : x.fechado_em)}</b>` : ''}<span>${esc(tx)}</span></span>${campos(tb).map(([cb, tt, f]) => `<label><span>${tt}</span><input id="lc-${esc(x.id)}-${cb}" ${num(tb) ? 'type="number" inputmode="numeric" min="0"' : 'type="time"'} data-in="lc" data-k="${esc(k)}" data-c="${cb}" value="${esc((v.l[k] && v.l[k][cb]) != null ? v.l[k][cb] : f(x))}" ${fora ? 'disabled' : ''}></label>`).join('')}${apaga() ? `<button class="lc-x" data-ac="lc-tira" data-id="${esc(k)}" aria-label="${fora ? 'Não apagar mais esta linha' : 'Apagar esta linha'}" aria-pressed="${!!fora}">${ic(fora ? 'desfaz' : 'lixo')}</button>` : ''}</div>`; };
+    const grupos = so || det !== 'pronto' ? '' : GRUPO.map(([tb, n, c]) => { const l = doTurno(s, tb, c); return l.length ? `<h3>${n}</h3><div class="lcs">${l.map(x => lin(tb, x)).join('')}</div>` : ''; }).join(''), o = !s.h && ordens().find(x => x.op === (v.ordem || s.op));
+    return janela('Corrigir turno', `<p class="sub">${esc(s.maquina)}, ${dm(s.dia)}, OP ${esc(s.op)}, no nome de ${esc(s.operador)}. O que mudar aqui muda no app e na planilha.</p><div class="form co-f"><label class="cp"><span>Quem fez</span><select id="cr-quem" data-ch="corr" data-k="quem">${opt('', agora ? s.operador : `${s.operador}, como está`, v.quem)}${g.filter(x => x !== agora).map(x => opt(x.id, `${x.nome}${x.enc ? ', encarregado' : ''}`, v.quem)).join('')}</select></label><label class="cp"><span>Turno</span><select id="cr-turno" data-ch="corr" data-k="turno">${turnosCom([s]).map(x => opt(String(x.id), `${x.nome}, ${x.horario}`, v.turno)).join('')}</select></label>${so ? '' : `<label class="cp"><span>Ordem</span><select id="cr-ordem" data-ch="corr" data-k="ordem">${opt('', `${s.op}, ${s.peca}`, v.ordem)}${ordens().filter(x => x.op !== s.op).map(x => opt(x.op, `${x.op}, ${x.peca}`, v.ordem)).join('')}</select></label>`}${s.h ? `<label class="cp"><span>Injetadas por hora (meta)</span><input id="cr-meta" type="number" inputmode="decimal" min="0" data-in="corr" data-k="meta" value="${esc(v.meta)}"></label>` : `<p class="dica">Turno aberto: a meta segue a da ordem${o && o.meta_hora ? `, ${int(o.meta_hora)} por hora` : ''}.</p>`}</div>
+      ${det === 'carregando' ? `<p class="busca-h">${ic('novo')}Buscando o hora a hora na planilha…</p>` : det === 'erro' ? `<p class="busca-h ruim">${ic('nuvem')}Não consegui buscar o hora a hora agora.</p>` : ''}${grupos}${!falta() ? '' : `<p class="nota atencao">${ic('alerta')}<span>Para apagar linhas${velho ? ' e mudar números de outro dia' : ''}, falta colar o script novo na planilha.</span></p>`}<div class="te-pe">${erro(m)}<div class="par co-pe">${apaga() ? `<button class="bt grande" data-ac="corr-apaga" aria-label="Apagar turno">${ic('lixo')}<span>Apagar turno</span></button>` : ''}<button class="bt grande" data-ac="fecha">Cancelar</button><button class="bt primario grande" data-ac="corrige-ok">Salvar</button></div></div>`, { classe: grupos ? 'larga alta' : '' });
+  };
+  ENT.corr = (x, el) => { if (!U.m || !U.m.v) return; const k = el.dataset.k, v = U.m.v, s = sessoes().find(p => p.id === U.m.id); v[k] = x; U.m.erro = ''; /* a pessoa leva o turno dela junto, e a ordem leva a meta; quem corrige ainda pode trocar */ if (k === 'quem') { const o = gente().find(p => p.id === x); v.turno = String(o ? o.turno_id : s.turno); desenha(); } if (k === 'ordem') { const o = ordens().find(p => p.op === (x || s.op)); if (o && o.meta_hora > 0) v.meta = x ? o.meta_hora : s.meta || ''; desenha(); } };
+  ENT.lc = (x, el) => { if (!U.m || !U.m.v) return; const k = el.dataset.k; (U.m.v.l[k] = U.m.v.l[k] || {})[el.dataset.c] = x; U.m.erro = ''; };
+  AC['lc-tira'] = b => { const t = U.m.v.tira, k = b.dataset.id; if (t[k]) delete t[k]; else t[k] = true; desenha(); };
+  function pedidos(s, v) {
+    const l = [], o = v.quem && gente().find(x => x.id === v.quem), d = v.ordem && ordens().find(x => x.op === v.ordem), meta = Number(String(v.meta).replace(',', '.')) || 0, tu = Number(v.turno), p = { turno: s.id }, dz = [];
+    if (o && o.nome !== s.operador) { p.operador = o.nome; p.operador_id = o.id; dz.push(`Operador de ${s.operador} para ${o.nome}`); } if (tu !== s.turno) { p.turno_id = tu; dz.push(`Turno de ${(R.turnoPorId(s.turno) || {}).nome} para ${(R.turnoPorId(tu) || {}).nome}`); } if (d && d.op !== s.op) { p.ordem = { op_id: d.id, op: d.op, peca: d.peca, material: d.materia_prima }; if (!s.h && d.meta_hora > 0) p.meta_hora = d.meta_hora; dz.push(`OP de ${s.op} para ${d.op}`); }
+    if (s.h && meta !== s.meta) { if (!(meta > 0)) return { erro: 'Informe quantas injetadas por hora.' }; p.meta_hora = meta; dz.push(`Meta por hora de ${int(s.meta)} para ${int(meta)}`); } if (dz.length) l.push({ fn: 'corrigir_turno', v: Object.assign(p, { tx: `Turno de ${s.operador}, OP ${s.op}: ${dz.join('; ')}` }) });
+    for (const [tb, , c] of GRUPO) for (const x of doTurno(s, tb, c)) {
+      const k = `${tb}|${x.id}`; if (v.tira[k]) { l.push({ fn: 'apagar_linha', v: { tb, lid: x.id, tx: Ab.rotulo(tb, x) } }); continue; } if (!v.l[k]) continue; const r = Ab.conferida(tb, x, v.l[k], { ordens: [], pessoas: [], motivos: [] }); if (r.nao.length) return { erro: `${Ab.rotulo(tb, x)}: ${r.nao[0][1]}` }; if (Object.keys(r.linha).length) l.push({ fn: 'mudar_linha', v: { tb, lid: x.id, v: r.linha, tx: `${Ab.rotulo(tb, x)}: ${r.dif.map(([q, a, b]) => `${q} de ${a} para ${b}`).join('; ')}` } });
+    }
+    return { l };
+  }
+  const terminou = (m, tx) => { toast(tx, 4500); U.m = null; if (m.volta && m.volta.tipo && !(m.volta.tipo === 'turno' && !sessoes().some(x => x.id === m.volta.id))) abre(m.volta.tipo, { id: m.volta.id }); else desenha(); };
+  AC['corrige-ok'] = async () => {
+    const m = U.m, s = sessoes().find(x => x.id === m.id); if (!s) return; const r = pedidos(s, m.v); if (r.erro) { m.erro = r.erro; return desenha(); } if (!r.l.length) { m.erro = 'Nada mudou ainda.'; return desenha(); }
+    /* sem o script novo, turno de outro dia só muda nome, turno e meta, do jeito de antes */
+    const h = s.h || { id: s.id, maquina: s.maquina }, velho = s.h && !B.maquinas().some(x => B.visao(x.id).historico_turnos.some(k => k.id === s.id)), g = velho && !apaga() ? await B.corrigeTurno(h, r.l[0].v) : await B.corrigeLinhas(h, r.l); if (U.m !== m) return; if (g.error) { m.erro = g.error.message; return desenha(); }
+    const p = r.l.find(x => x.fn === 'corrigir_turno'), tira = r.l.filter(x => x.fn === 'apagar_linha').length; terminou(m, p && (p.v.operador || p.v.meta_hora) ? `Corrigido${p.v.operador ? `: agora é de ${primeiro(p.v.operador)}` : ''}${p.v.meta_hora ? `, com meta de ${int(p.v.meta_hora)} por hora` : ''}.` : tira === r.l.length ? `${plural(tira, 'linha apagada', 'linhas apagadas')}. Dá para desfazer em Fábrica, Planilha.` : 'Corrigido no app e na planilha.');
+  };
+  AC['corr-apaga'] = () => {
+    const m = U.m, s = sessoes().find(x => x.id === m.id); if (!s) return; const cx = doTurno(s, 'historico_caixas', 'fechado_em').length;
+    pergunta(`Apagar o turno de ${s.operador}?`, `${s.aberta ? 'A produção está aberta: a injetora fica livre na hora. ' : ''}Saem do app e da planilha ${plural(s.injetadas, 'injetada', 'injetadas')}${cx ? `, ${plural(cx, 'caixa', 'caixas')}` : ''} e as pausas dele. Dá para desfazer por três dias, em Fábrica, Planilha.`, 'Apagar', async () => { const r = await B.corrigeLinhas(s.h || { id: s.id, maquina: s.maquina }, [{ fn: 'apagar_turno', v: { turno: s.id, tx: `Turno da OP ${s.op}, ${s.operador}` } }]); if (r.error) return toast(r.error.message, 5000); toast('Turno apagado.', 4500); });
+  };
+
+  /* ---------- o que mudou depois de lançado, pela planilha ou pelo Admin ---------- */
+  const quando = t => (R.meiaNoite(t) === R.meiaNoite(B.agora()) ? hm(t) : `${dm(t)}, ${hm(t)}`);
+  K.mexidas = () => {
+    const l = B.mexidas(), vis = l.slice(0, A.mxTudo ? 200 : 3);
+    return `<div class="bloco mx"><h2>Mudou depois de lançado</h2>${apaga() ? '<p class="dica">Pode mudar ou apagar uma linha direto na planilha: o app acompanha em até 1 minuto. O que foi apagado fica três dias aqui para desfazer.</p>' : falta() ? `<p class="nota atencao">${ic('alerta')}<span>Mudar ou apagar na planilha ainda não muda o app: falta colar o script novo nela.</span></p>` : ''}${B.mexida ? `<p class="nota atencao">${ic('alerta')}<span>Mexeram em ${plural(B.mexida.producoes, 'turno', 'turnos')} na planilha. Ainda não vale no app.</span><button class="bt" data-ac="ver-mexida">Resolver</button></p>` : ''}
+      ${vis.map(m => `<div class="mx-l"><i>${ic(m.q === 'apagou' ? 'lixo' : 'lapis')}</i><span class="it-tx"><b>${m.q === 'apagou' ? 'Apagou ' : ''}${esc(m.q === 'apagou' ? m.tx.charAt(0).toLowerCase() + m.tx.slice(1) : m.tx)}</b><span>${quando(m.t)}, ${m.quem === 'planilha' ? 'pela planilha' : 'pelo Admin'}, ${esc(curta(m.maquina))}</span></span>${m.desfeito ? '<em class="tag">desfeito</em>' : m.linhas && apaga() ? `<button class="bt" data-ac="mx-desfaz" data-id="${esc(m.id)}">${ic('desfaz')}Desfazer</button>` : ''}</div>`).join('')}${l.length > vis.length ? `<button class="bt" data-ac="mx-tudo">Ver ${int(l.length - vis.length)} a mais</button>` : ''}</div>`;
+  };
+  AC['mx-tudo'] = () => { A.mxTudo = true; desenha(); };
+  AC['mx-desfaz'] = async b => { const m = B.mexidas().find(x => x.id === b.dataset.id); if (!m) return; const r = await B.desfaz(m); toast(r.error ? r.error.message : 'Desfeito: voltou para o app e para a planilha.', 4500); desenha(); };
+
+  /* ---------- mexida grande na planilha: pode ter sido sem querer, então o Admin diz o que vale ---------- */
+  AC['ver-mexida'] = () => abre('mexida', { erro: '', indo: '' });
+  JAN.mexida = m => {
+    const x = B.mexida; if (!x) return janela('Mudanças na planilha', `<p class="sub">Está tudo certo: não há mais nada para resolver.</p><button class="bt primario grande" data-ac="fecha">Fechar</button>`); const por = new Map(), poe = (q, k) => { const id = q.sid || q.x.id, p = por.get(id) || { q, mudou: 0, apagou: 0, inteiro: false }; p[k]++; if (q.tb === 'historico_turnos' && k === 'apagou') p.inteiro = true; por.set(id, p); }; x.mudar.forEach(q => poe(q, 'mudou')); x.apagar.forEach(q => poe(q, 'apagou')); const l = [...por.values()], n = x.apagar.length, k = x.mudar.length, c = l.slice(0, 40);
+    return janela(`Mexeram em ${plural(x.producoes, 'turno', 'turnos')} na planilha`, `<p class="sub">${n ? `${plural(n, 'linha apagada', 'linhas apagadas')}` : ''}${n && k ? ' e ' : ''}${k ? plural(k, 'mudança', 'mudanças') : ''}${x.antes ? ', em turnos de antes de a planilha mandar no app. Nada mudou no app ainda: diga o que vale.' : ' de uma vez. Pode ter sido sem querer, por isso nada mudou no app ainda.'}</p><div class="mxs">${c.map(p => { const h = p.q.x, em = h.finalizado_em || h.registrado_em || h.fechado_em || h.iniciado_em || h.criado_em; return `<div class="mx-l"><i>${ic(p.apagou ? 'lixo' : 'lapis')}</i><span class="it-tx"><b>${esc(h.operador || curta(h.maquina || ''))}</b><span>${dm(R.ms(em))}, ${esc(curta(h.maquina || ''))}, ${p.inteiro ? 'turno inteiro apagado' : [p.apagou ? plural(p.apagou, 'linha apagada', 'linhas apagadas') : '', p.mudou ? plural(p.mudou, 'mudança', 'mudanças') : ''].filter(Boolean).join(' e ')}</span></span></div>`; }).join('')}${l.length > c.length ? `<p class="dica">E mais ${int(l.length - c.length)}.</p>` : ''}</div>${erro(m)}
+      <div class="mx-bt"><button class="bt primario grande" data-ac="mx-vai" data-id="volta" ${m.indo ? 'disabled' : ''}>${ic('desfaz')}${m.indo === 'volta' ? 'Voltando…' : x.antes ? 'Pôr as linhas de volta na planilha' : 'Foi sem querer: voltar a planilha como estava'}</button>${x.velhas ? `<button class="bt grande" data-ac="mx-vai" data-id="guarda" ${m.indo ? 'disabled' : ''}>Limpei as linhas velhas: guardar os turnos só no app</button>` : ''}<button class="bt perigo grande" data-ac="mx-vai" data-id="app" ${m.indo ? 'disabled' : ''}>${m.indo === 'app' ? 'Mudando…' : x.antes ? 'Apagar no app também' : n && !k ? 'Foi de propósito: apagar no app também' : 'Foi de propósito: mudar no app também'}</button></div>`);
+  };
+  AC['mx-vai'] = async b => { const m = U.m; if (m.indo) return; m.indo = b.dataset.id; m.erro = ''; desenha(); const er = await B.resolveMexida(m.indo); m.indo = ''; if (er) { m.erro = er; return desenha(); } if (U.m === m) U.m = null; toast({ volta: 'As linhas voltaram para a planilha.', guarda: 'Guardado: esses turnos ficam só no app.', app: 'Pronto: o app ficou igual à planilha.' }[b.dataset.id], 4500); desenha(); };
+
+  /* no Admin, quem mexeu na planilha vê na hora que o app pegou */
+  let ult = null; B.ouvir(() => { if (U.tela !== 'admin') { ult = null; return; } const n = B.mexidas().find(m => m.quem === 'planilha'), t = n ? n.t : 0; if (ult != null && t > ult) toast(`Veio da planilha. ${n.q === 'apagou' ? 'Apagou: ' : ''}${n.tx}`, 6000); ult = Math.max(ult || 0, t); });
+  void vai;
 })();
 
 /* ===================== central.js ===================== */
@@ -2990,6 +3282,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   function atencao() {
     return D.uma('atencao', D.versao(), () => {
       const t = B.agora(), qs = B.maquinas().map(m => le(m.id)), l = [], fe = K.esquecidos();
+      if (B.mexida) l.push({ i: 'tabela', cl: 'rui', t: `Mexeram em ${plural(B.mexida.producoes, 'turno', 'turnos')} na planilha`, s: B.mexida.antes ? 'Faltam linhas de antes. Diga se vale no app também' : 'De uma vez só. Diga se vale no app também', ac: 'ver-mexida', id: '' }); else if (B.script && B.script < 4) l.push({ i: 'tabela', cl: 'inf', t: 'Falta colar o script novo na planilha', s: 'Sem ele, mudar ou apagar na planilha não muda o app', ac: 'rota', id: 'planilha' });
       for (const c of B.tabela('chamados').filter(c => c.status === 'pendente')) l.push({ i: 'sino', cl: 'mar', t: c.motivo, s: `${curta(c.maquina)}${c.operador ? `, ${nomeCurto(c.operador)}` : ''} chamou há ${dur(t - R.ms(c.criado_em))}`, ac: 'maquina', id: H.idMaq(c.maquina) || '' });
       for (const q of qs.filter(q => q.conserto)) l.push({ i: 'chave', cl: 'rui', t: `${curta(q.nome)} em manutenção`, s: `${q.conserto.motivo}, há ${dur(t - R.ms(q.conserto.iniciado_em))}`, ac: 'maquina', id: q.id });
       for (const q of qs.filter(q => q.parada && t - R.ms(q.parada.iniciado_em) >= 15 * MIN)) l.push({ i: 'pausa', cl: 'avi', t: `${curta(q.nome)} em pausa`, s: `${R.motivoDe(q.parada)}, há ${dur(t - R.ms(q.parada.iniciado_em))}`, ac: 'maquina', id: q.id });

@@ -179,6 +179,12 @@ html,body{overscroll-behavior:none}button,.fx,.tela{-webkit-user-select:none;use
 /* o que vai ser gravado, antes de gravar */
 .cf{display:grid;justify-items:center;padding:.9rem 1rem 1rem;border-radius:var(--rp);background:var(--card);text-align:center}.cf b{font-size:3.6rem;line-height:1;font-weight:800;font-variant-numeric:tabular-nums;color:var(--bom)}.cf span{font-size:1.05rem;color:var(--tx2);margin-top:.35rem}.janela>h3.perg{font-size:1.3rem;line-height:1.25;font-weight:700;color:var(--tx)}.cf+.soma dd{font-size:1.2rem}.janela>h3+.escolhas.uma .escolha{text-align:left;padding:.7rem 1.1rem}
 
+/* contagem de quem parou para o almoço, passou a máquina ou encerrou: um quadradinho só dela, com o desenho do motivo. O número que não cabe no tempo fica âmbar na hora de confirmar */
+.hq>span>.ic,.hora button>span>.ic{width:.95em;height:.95em;margin-right:.22em;vertical-align:-.13em}.hq.parte:not(.on) .hq-c,.hora.parte{box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--almoco) 70%,transparent)}
+.cf.longe b{color:var(--medio)}
+/* etiquetas para imprimir de novo */
+button.num{display:block;padding:0}button.num small{display:flex;align-items:center;gap:.35rem;color:var(--tx)}button.num small .ic{width:1.15em;height:1.15em}.modo-etq{align-self:stretch;min-height:3.6rem;background:var(--card);flex:none}.lista.curta.etqs{max-height:min(26rem,52vh)}.etqs .op-num{min-width:3.4rem;text-align:center}
+
 /* ===================== visual1.css ===================== */
 /* Visual 1 · Anel. O dia da injetora desenhado como o que a fábrica faz: um anel. Cada hora é um gomo. */
 [data-visual="1"]{

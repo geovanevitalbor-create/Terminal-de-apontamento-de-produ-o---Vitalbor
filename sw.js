@@ -1,9 +1,9 @@
 /* Guarda o app inteiro no aparelho. A lista abaixo é feita na montagem: se um arquivo não vier igual ao da lista (faltou subir, ou o GitHub ainda
    está entregando o antigo), a versão nova não entra e o tablet continua com a que tem. Só mexe no que é do terminal. */
-const VERSAO = '2026-12-29 11:05', ARQUIVOS = {
-  "app.js": "769adf35c73d7e96",
+const VERSAO = '2026-12-29 15:13', ARQUIVOS = {
+  "app.js": "628c3ef956599b4b",
   "archivo.woff2": "e3a28eade21a900c",
-  "estilo.css": "1c651d2afd8c0cb8",
+  "estilo.css": "6d12b438f9a09c73",
   "icone-180.png": "88506f8e1ab03e4f",
   "icone-192.png": "59b820bb5fc5510b",
   "icone-512.png": "8f29c3e2c4e95a66",

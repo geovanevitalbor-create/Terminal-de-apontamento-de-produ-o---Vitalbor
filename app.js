@@ -126,51 +126,55 @@
   const tempoRodando = (e, s, a, b) => semIntervalos(a, b, cafes(s.turno_id, a, b).concat(consertos(e, b), paradasDe(e, s, b)));
   /* de quando vale a próxima contagem desta pessoa: o último apontamento, ou a hora em que ela pegou a máquina */
   function contaDesde(e, s) {
-    const k = s.trechos[s.trechos.length - 1], meus = e.apontamentos_hora.filter(a => a.sessao_id === s.id);
+    const k = emenda(s.trechos).pop(), meus = e.apontamentos_hora.filter(a => a.sessao_id === s.id);
     return Math.max(k.i, meus.length ? ms(meus[meus.length - 1].registrado_em) : 0);
   }
+  /* saiu e voltou em menos de cinco minutos: foi toque sem querer, ou mudou de ideia. Para o hora a hora a pessoa não parou, e a hora dela continua correndo */
+  const VOLTOU = 5 * MIN, emenda = l => l.reduce((r, x) => { const u = r[r.length - 1]; if (u && u.f != null && x.i - u.f < VOLTOU) u.f = x.f; else r.push({ i: x.i, f: x.f }); return r; }, []);
+  /* a contagem de quem parou mesmo: almoço, troca ou fim do turno. l: os trechos já emendados */
+  const PARA = ['pausa', 'fim'], parouAli = (l, a) => PARA.includes(a.tipo) && !l.some(x => ms(a.registrado_em) >= x.i && ms(a.registrado_em) < (x.f == null ? Infinity : x.f));
 
   /* ---------- a meta de cada hora ----------
      A meta por hora que o Admin põe é fixa: cada quadradinho é uma hora e vale a meta inteira. O café não desconta, e contar até 15 minutos antes também não. Só a manutenção para o
-     relógio: a hora que teve conserto vale a meta sem o tempo dele. O pedaço de quem parou, trocou ou encerrou vale pelo tempo dele: menos de meia hora depois de contar, ele e a hora anterior são um quadradinho só, que vale o tempo dos dois.
-     E quem passou muito da hora sem contar também: senão bastaria contar de duas em duas horas para dobrar o desempenho. 'cada' é de quantos em quantos minutos a contagem é cobrada.
+     relógio: a hora que teve conserto vale a meta sem o tempo dele. O pedaço de quem parou, trocou ou encerrou fica num quadradinho só dele e vale pelos minutos dele: nunca soma na hora anterior.
+     Quem passou muito da hora sem contar também vale pelo tempo: senão bastaria contar de duas em duas horas para dobrar o desempenho. 'cada' é de quantos em quantos minutos a contagem é cobrada.
      Devolve quanto tempo de meta vale cada contagem desta pessoa */
   const semConserto = (e, a, b) => semIntervalos(a, b, consertos(e, b)), FECHA = 0.75, PASSA = 1.25;
   /* mf 1: contada já com a meta fixa. As de antes fechavam o quadradinho sempre, a qualquer minuto, e o relógio começava de novo nelas */
   const noMeio = a => a.tipo === 'caixa' || (a.tipo === 'hora' && a.mf === 1);
   const metaAte = (e, s, t) => s.meta_hora * semConserto(e, contaDesde(e, s), t) / HORA; /* o que cabe da última contagem até este instante: é com isso que a tela desconfia do número digitado */
   function tempoDaMeta(e, id) {
-    const r = new Map(); let base = null, fim = null, ja = 0, ant = null;
+    const r = new Map(), s = sessao(e, id), h = s ? null : encerrado(e, id), tr = emenda(s ? s.trechos : ((h && h.trechos) || []).map(([i, f]) => ({ i, f }))); let base = null, fim = null, ja = 0;
     for (const a of e.apontamentos_hora) if (a.sessao_id === id) {
-      const hora = (a.cada || 60) * MIN, i = ms(a.desde_em), f = ms(a.registrado_em), p = Math.max(0, semConserto(e, i, f)), segue = base != null && i === fim; if (!segue) { base = i; ja = 0; } fim = f;
-      /* contou no meio da hora: soma nela, e o quadradinho continua aberto */
-      if (noMeio(a) && f - base < hora * FECHA) { r.set(a, p); ja += p; continue; }
-      const real = ja + p, parou = ['pausa', 'fim'].includes(a.tipo);
-      if (parou && ant && ant.fim === base && real >= MIN && f - base < hora / 2) { const t = ant.real + real, v = Math.abs(t - hora) <= 5 * MIN ? hora : t; r.set(ant.a, Math.max(0, v - real - ant.ja)); r.set(a, p); base = ant = null; continue; }
+      const hora = (a.cada || 60) * MIN, i = ms(a.desde_em), f = ms(a.registrado_em), p = Math.max(0, semConserto(e, i, f)), segue = base != null && i >= fim && i - fim < VOLTOU; if (!segue) { base = i; ja = 0; } fim = f;
+      /* contou no meio da hora: soma nela, e o quadradinho continua aberto. Parou e voltou logo em seguida é a mesma coisa */
+      const parou = parouAli(tr, a), conta = a.tipo === 'hora' || (PARA.includes(a.tipo) && !parou); if ((noMeio(a) || (conta && !parou && a.tipo !== 'hora')) && f - base < hora * FECHA) { r.set(a, p); ja += p; continue; }
+      /* parou logo depois de contar, sem nada novo: esses minutos não são hora de ninguém */
+      const real = ja + p; if (parou && !ja && !a.injetadas && !a.refugo && real < VOLTOU) { r.set(a, 0); base = null; continue; }
       /* contou antes de a hora fechar: o que falta no relógio entra na meta, o que a máquina ficou em conserto não */
-      const cheia = real <= hora * PASSA && (parou ? real >= hora - 5 * MIN : a.tipo === 'hora' && real >= hora), adiantou = !parou && a.tipo === 'hora' && f - base >= hora * FECHA ? Math.max(0, hora - (f - base)) : 0, v = cheia ? hora : real + adiantou;
-      r.set(a, Math.max(0, v - ja)); ant = { a, ja, real, fim: f }; base = null;
+      const cheia = real <= hora * PASSA && (parou ? real >= hora - 5 * MIN : conta && real >= hora), adiantou = conta && f - base >= hora * FECHA ? Math.max(0, hora - (f - base)) : 0, v = cheia ? hora : real + adiantou;
+      r.set(a, Math.max(0, v - ja)); base = null;
     }
     return r;
   }
 
   /* hora a hora como a pessoa enxerga: uma casa por hora. O que ela contou no meio da hora soma na casa daquela hora, sem criar outra e sem adiar o aviso.
-     No último quarto da hora a contagem fecha a casa, porque ali já vale como o apontamento. */
+     No último quarto da hora a contagem fecha a casa, porque ali já vale como o apontamento.
+     O que a pessoa contou ao parar para o almoço, passar a máquina ou encerrar é uma casa só dela, marcada em 'parou': o hora a hora não soma com ela. */
   function casas(e, id, trechos, min) {
-    const feitas = []; let c = null, k = -1, base = trechos.length ? trechos[0].i : 0; const fecha = () => { if (c) { feitas.push(c); base = ms(c.registrado_em); } c = null; };
+    const tr = emenda(trechos), feitas = []; let c = null, k = -1, base = tr.length ? tr[0].i : 0; const fecha = () => { if (c) { feitas.push(c); base = ms(c.registrado_em); } c = null; };
     for (const a of e.apontamentos_hora) if (a.sessao_id === id) {
-      const t = ms(a.registrado_em), n = trechos.findIndex(x => t <= (x.f == null ? Infinity : x.f)); if (n > k && n >= 0) { fecha(); k = n; base = Math.max(base, trechos[n].i); }
-      if (!c) c = { desde_em: a.desde_em, injetadas: 0, refugo: 0, qtd_pecas: 0, duracao_ms: 0, meta_hora: a.meta_hora, motivos: [], caixas: 0 };
+      const t = ms(a.registrado_em), n = tr.findIndex(x => t <= (x.f == null ? Infinity : x.f)), parou = parouAli(tr, a); if (n > k && n >= 0) { fecha(); k = n; base = Math.max(base, tr[n].i); }
+      /* parou logo depois de contar, sem nada novo: não vira casa. A anterior vai até a hora em que ela saiu */
+      const u = !c && feitas[feitas.length - 1], colada = u && ms(u.registrado_em) === base; if (parou && !c && !a.injetadas && !a.refugo && t - base < VOLTOU) { if (colada) { u.ate_em = a.registrado_em; u.duracao_ms += a.duracao_ms; } base = t; continue; }
+      /* acerto feito na conferência do fim do turno, com a pessoa já parada: é da última contagem dela */
+      if (parou && colada && t === base) { u.injetadas += a.injetadas; u.refugo += a.refugo; u.qtd_pecas += a.qtd_pecas; u.duracao_ms += a.duracao_ms; if (a.motivo) u.motivos.push(a.motivo); continue; }
+      if (!c) c = { desde_em: a.desde_em, injetadas: 0, refugo: 0, qtd_pecas: 0, duracao_ms: 0, meta_hora: a.meta_hora, motivos: [], caixas: 0 }; if (parou) c.parou = a.tipo;
       c.registrado_em = a.registrado_em; c.injetadas += a.injetadas; c.refugo += a.refugo; c.qtd_pecas += a.qtd_pecas; c.duracao_ms += a.duracao_ms; if (a.motivo) c.motivos.push(a.motivo); if (a.tipo === 'caixa') c.caixas++;
-      if (!noMeio(a) || t - base >= min * MIN * FECHA) fecha();
+      if (!(noMeio(a) || (PARA.includes(a.tipo) && !parou)) || t - base >= min * MIN * FECHA) fecha();
     }
-    const u = trechos[trechos.length - 1]; if (u && k < trechos.length - 1) { fecha(); base = Math.max(base, u.i); } return { feitas, aberta: c, base };
+    const u = tr[tr.length - 1]; if (u && k < tr.length - 1) { fecha(); base = Math.max(base, u.i); } return { feitas, aberta: c, base };
   }
-  /* o pedaço de quem parou para o almoço, trocou ou encerrou logo depois da contagem soma na hora anterior dele. Sozinho ele parece uma hora ruim, e nem uma hora é */
-  const SOMA = ['injetadas', 'refugo', 'qtd_pecas', 'duracao_ms', 'caixas'], porHora = (l, min) => l.reduce((r, a) => {
-    const u = r[r.length - 1], de = ms(a.desde_em); if (!u || de > ms(u.registrado_em) || ms(a.registrado_em) - de >= min * MIN / 2) return r.concat(a);
-    const n = Object.assign({}, u, { registrado_em: a.registrado_em, motivos: u.motivos.concat(a.motivos) }); for (const k of SOMA) n[k] = u[k] + a[k]; return r.slice(0, -1).concat(n);
-  }, []);
   const relogioHora = (e, s, min) => casas(e, s.id, s.trechos, min).base;
   /* quem esqueceu de fechar diz até que horas produziu: a conta para ali, nunca antes do último apontamento */
   const corta = (e, s, t, fim) => (fim ? Math.max(contaDesde(e, s), Math.min(t, ms(fim))) : t);
@@ -260,20 +264,20 @@
   /* ---------- como a injetora passou o dia ----------
      Pedaço por pedaço, de 'de' até agora, um estado por vez: rodando, em pausa, em almoço, em manutenção ou sem operador. É o mesmo estado que o Máquinas ao vivo
      mostra. Almoço só conta quando ninguém assumiu: se o colega pegou a máquina, ela estava rodando. Turno que acabou e ninguém encerrou para de contar no fim dele. */
-  /* comDono: diz também de que turno é cada pedaço. É de quem estava com a injetora; parada para a refeição, de quem parou; sem ninguém, do turno que estava no horário. Assim cada minuto é de um
+  /* comDono: diz também de que turno é cada pedaço (o) e de qual produção (p). É de quem estava com a injetora; parada para a refeição, de quem parou; sem ninguém, do turno que estava no horário. Assim cada minuto é de um
      turno só, mesmo no cruzamento do almoço, e a soma dos turnos dá o dia */
   const noHorario = m => { const x = (m - meiaNoite(m)) / MIN; return TURNOS.filter(u => (x >= u.entra && x < u.sai) || (x + 1440 >= u.entra && x + 1440 < u.sai)).map(u => u.id); };
   function estadosDoDia(e, de, t, comDono) {
-    const roda = [], fora = [], fim = s => (t - fimDoTurno(s) > 30 * MIN ? Math.max(fimDoTurno(s), s.trechos[s.trechos.length - 1].i) : t), cobre = (l, m) => l.some(([a, b]) => m >= a && m < b), dono = (l, m) => { let r = null; for (const x of l) if (m >= x[0] && m < x[1] && (!r || x[0] > r[0])) r = x; return r && r[2]; };
-    for (const s of e.producoes_ativas) { s.trechos.forEach((x, k) => { roda.push([x.i, x.f == null ? fim(s) : x.f, s.turno_id]); if (k) fora.push([s.trechos[k - 1].f, x.i, s.turno_id]); }); if (s.situacao === 'pausada') fora.push([ms(s.pausada_em), Math.min(t, Math.max(ms(s.pausada_em), fimDoTurno(s))), s.turno_id]); }
-    for (const h of e.historico_turnos) (h.trechos || []).forEach(([i, f], k, l) => { roda.push([i, f, h.turno_id]); if (k) fora.push([l[k - 1][1], i, h.turno_id]); });
+    const roda = [], fora = [], fim = s => (t - fimDoTurno(s) > 30 * MIN ? Math.max(fimDoTurno(s), s.trechos[s.trechos.length - 1].i) : t), cobre = (l, m) => l.some(([a, b]) => m >= a && m < b), dono = (l, m) => { let r = null; for (const x of l) if (m >= x[0] && m < x[1] && (!r || x[0] > r[0])) r = x; return r; };
+    for (const s of e.producoes_ativas) { s.trechos.forEach((x, k) => { roda.push([x.i, x.f == null ? fim(s) : x.f, s.turno_id, s.id]); if (k) fora.push([s.trechos[k - 1].f, x.i, s.turno_id, s.id]); }); if (s.situacao === 'pausada') fora.push([ms(s.pausada_em), Math.min(t, Math.max(ms(s.pausada_em), fimDoTurno(s))), s.turno_id, s.id]); }
+    for (const h of e.historico_turnos) (h.trechos || []).forEach(([i, f], k, l) => { roda.push([i, f, h.turno_id, h.id]); if (k) fora.push([l[k - 1][1], i, h.turno_id, h.id]); });
     const mnt = consertos(e, t), par = e.paradas_maquina.map(p => [ms(p.iniciado_em), p.finalizado_em ? ms(p.finalizado_em) : t]), pts = [...new Set([de, t].concat(...roda.concat(fora).map(x => x.slice(0, 2)), ...mnt, ...par, comDono ? TURNOS.flatMap(u => [-1, 0, 1].flatMap(d => [u.entra, u.sai].map(m => meiaNoite(de + d * DIA) + m * MIN))) : []))].filter(x => x >= de && x <= t).sort((a, b) => a - b), l = [];
     for (let i = 0; i + 1 < pts.length; i++) {
-      const m = (pts[i] + pts[i + 1]) / 2, k = cobre(mnt, m) ? 'manutencao' : cobre(roda, m) ? (cobre(par, m) ? 'pausa' : 'roda') : cobre(fora, m) ? 'almoco' : 'vazia', u = l[l.length - 1]; let o; if (comDono) { o = dono(roda, m) || dono(fora, m); if (!o) { const h = noHorario(m); o = u && (h.includes(u.o) || !h.length) ? u.o : h[0] || (TURNOS[0] || {}).id; } }
-      if (u && u.k === k && u.o === o) u.f = pts[i + 1]; else l.push(comDono ? { k, i: pts[i], f: pts[i + 1], o } : { k, i: pts[i], f: pts[i + 1] });
+      const m = (pts[i] + pts[i + 1]) / 2, k = cobre(mnt, m) ? 'manutencao' : cobre(roda, m) ? (cobre(par, m) ? 'pausa' : 'roda') : cobre(fora, m) ? 'almoco' : 'vazia', u = l[l.length - 1]; let o, p; if (comDono) { const w = dono(roda, m) || dono(fora, m); if (w) [, , o, p] = w; else { const h = noHorario(m); p = null; o = u && (h.includes(u.o) || !h.length) ? u.o : h[0] || (TURNOS[0] || {}).id; } }
+      if (u && u.k === k && u.o === o && u.p === p) u.f = pts[i + 1]; else l.push(comDono ? { k, i: pts[i], f: pts[i + 1], o, p } : { k, i: pts[i], f: pts[i + 1] });
     }
     /* os minutos entre um sair e o outro assumir são da troca, não de almoço nem de máquina sem ninguém */
-    const r = []; l.forEach((x, i) => { const u = r[r.length - 1], troca = (x.k === 'almoco' || x.k === 'vazia') && x.f - x.i < 5 * MIN && i + 1 < l.length; if (troca && !u) { l[i + 1].i = x.i; return; } if (u && (troca || (u.k === x.k && u.o === x.o))) u.f = x.f; else r.push(x); });
+    const r = []; l.forEach((x, i) => { const u = r[r.length - 1], troca = (x.k === 'almoco' || x.k === 'vazia') && x.f - x.i < 5 * MIN && i + 1 < l.length; if (troca && !u) { l[i + 1].i = x.i; return; } if (u && (troca || (u.k === x.k && u.o === x.o && u.p === x.p))) u.f = x.f; else r.push(x); });
     return r;
   }
   const somaEstados = l => l.reduce((s, x) => { s[x.k] += x.f - x.i; return s; }, { roda: 0, pausa: 0, almoco: 0, manutencao: 0, vazia: 0 });
@@ -373,7 +377,7 @@
   }
 
   /* turnos com o hora a hora aqui e alguma contagem da regra de antes. O que já está sem as horas dele fica como a planilha guardou */
-  const semMetaFixa = e => [...new Set(e.apontamentos_hora.filter(a => !a.mf).map(a => a.sessao_id))].filter(id => sessao(e, id) || (encerrado(e, id) && !encerrado(e, id).magro));
+  const REGRA = 2, semMetaFixa = e => [...new Set(e.apontamentos_hora.filter(a => !a.mf || (e.regra || 1) < REGRA).map(a => a.sessao_id))].filter(id => sessao(e, id) || (encerrado(e, id) && !encerrado(e, id).magro));
 
   const FN = {
     iniciar_producao(e, v, t) {
@@ -381,7 +385,7 @@
       if (r) return nega('ocupada', `${e.maquina} está com ${r.operador} (${r.turno}). Precisa pausar ou encerrar antes.`);
       if (e.producoes_ativas.some(s => s.operador_id === v.operador_id)) return nega('aberta', `${v.operador} já tem uma produção aberta na ${e.maquina}.`);
       if (!(v.cavidades > 0)) return nega('dados', 'Nº de cavidades inválido.');
-      if (!(v.kg >= 0)) return nega('dados', 'Informe quantos quilos de borracha estão na máquina.');
+      if (!(v.kg >= 0)) return nega('dados', 'Informe quantos quilos de borracha estão na máquina.'); if (!e.apontamentos_hora.length) e.regra = REGRA;
       e.producoes_ativas.push({
         id: v.id, op_id: v.op_id, op: v.op, peca: v.peca, material: v.material, cavidades: v.cavidades, meta_hora: v.meta_hora || 0, operador_id: v.operador_id, operador: v.operador, turno_id: v.turno_id, turno: v.turno, dia: diaDoTurno(v.turno_id, t),
         maquina: e.maquina, lote_mp: v.lote_mp, lote_arame: v.lote_arame, inicio_em: iso(t), situacao: 'rodando', pausada_em: null, trechos: [{ i: t, f: null }], borracha: [{ t, tipo: 'recebeu', kg: arred(v.kg, 2), de: v.recebeu_de || null }]
@@ -412,9 +416,10 @@
       if (!(v.kg_sobra >= 0)) return nega('borracha', 'Informe quantos quilos de borracha sobraram.');
       if (v.kg_sobra > dentro + 0.05) return nega('borracha', `Sobrou mais do que entrou: você recebeu e colocou ${fmtKg(dentro)}. Confira o peso, ou registre a borracha que colocou.`);
       t = corta(e, s, t, v.fim_em);
-      if (t - contaDesde(e, s) >= MIN || v.injetadas || v.refugo > 0) aponta(e, s, t, v, 'pausa');
+      /* a saída fecha antes de contar: é por ela que a conta sabe que a pessoa parou mesmo */
+      const conta_ = t - contaDesde(e, s) >= MIN || v.injetadas || v.refugo > 0; s.trechos[s.trechos.length - 1].f = t; if (conta_) aponta(e, s, t, v, 'pausa');
       if (v.pesou !== false) { if (v.kg_peca !== undefined) aprende(e, s, t, v.kg_sobra, v.kg_peca); e.livro.push({ t, tipo: 'pesou', kg: arred(v.kg_sobra, 2) }); }
-      cortaParadas(e, s, t); s.trechos[s.trechos.length - 1].f = t; s.situacao = 'pausada'; s.pausada_em = iso(t);
+      cortaParadas(e, s, t); s.situacao = 'pausada'; s.pausada_em = iso(t);
       s.borracha.push({ t, tipo: 'sobrou', kg: arred(v.kg_sobra, 2) });
       e.pausas_jantar.push({ id: v.pausa_id, sessao_id: s.id, maquina: e.maquina, operador: s.operador, turno: s.turno, iniciado_em: iso(t), finalizado_em: null });
     },
@@ -425,7 +430,7 @@
       if (!(v.kg >= 0)) return nega('borracha', 'Informe quantos quilos de borracha estão na máquina.');
       s.situacao = 'rodando'; s.pausada_em = null; s.trechos.push({ i: t, f: null }); s.borracha.push({ t, tipo: 'recebeu', kg: arred(v.kg, 2), de: v.recebeu_de || null }); if (v.pesou !== false) e.livro.push({ t, tipo: 'pesou', kg: arred(v.kg, 2) });
       if (v.lote_mp) s.lote_mp = v.lote_mp; if (v.lote_arame) s.lote_arame = v.lote_arame;
-      const p = e.pausas_jantar.filter(x => x.sessao_id === s.id && !x.finalizado_em).pop(); if (p) p.finalizado_em = iso(t);
+      const p = e.pausas_jantar.filter(x => x.sessao_id === s.id && !x.finalizado_em).pop(); if (p) p.finalizado_em = iso(t); /* voltou logo: o que contou ao sair volta a ser da hora que está correndo */ refazMeta(e, s.id);
     },
     colocar_borracha(e, v, t) {
       const s = sessao(e, v.sessao); if (!s || s.situacao !== 'rodando') return nega('pausada', 'Só quem está produzindo registra borracha.');
@@ -493,10 +498,11 @@
     /* turno de outro dia, que já saiu daqui: a linha dele muda na planilha, e aqui só o saldo da ordem e a lista do que foi mexido */
     acertar_antigo(e, v) {
       for (const op in v.dif || {}) e.antes[op] = (e.antes[op] || 0) + v.dif[op];
-      /* o que ainda estava aqui dele muda junto */ if (v.turno) { const q = v.turno; if (q.mudou) e.ult_caixa = parseInt(proximaCaixa(e), 10) - 1; const m = new Map(q.muda.map(x => [x.id, x])), tira = new Set(q.tira); e.historico_turnos = e.historico_turnos.map(h => (h.id !== q.id ? h : q.h ? Object.assign({}, q.h, h.magro ? { magro: 1 } : {}) : null)).filter(Boolean); for (const tb of ['apontamentos_hora', 'historico_caixas', 'paradas_maquina', 'manutencoes_maquina']) e[tb] = e[tb].filter(x => !tira.has(x.id)).map(x => m.get(x.id) || x); }
+      /* o que ainda estava aqui dele muda junto */ if (v.turno) { const q = v.turno; if (q.mudou) e.ult_caixa = parseInt(proximaCaixa(e), 10) - 1; const m = new Map(q.muda.map(x => [x.id, x])), tira = new Set(q.tira); e.historico_turnos = e.historico_turnos.map(h => (h.id !== q.id ? h : q.h ? Object.assign({}, q.h, h.magro ? { magro: 1 } : {}) : null)).filter(Boolean); for (const tb of ['apontamentos_hora', 'historico_caixas', 'paradas_maquina', 'manutencoes_maquina']) e[tb] = e[tb].filter(x => !tira.has(x.id)).map(x => m.get(x.id) || x); if (e.etq) e.etq = e.etq.filter(x => !tira.has(x.id)).map(x => (m.has(x.id) ? etiquetaDe(m.get(x.id)) : x)); }
       if (v.desfeito) for (const m of e.mexidas || []) if (m.id === v.desfeito) { delete m.linhas; m.desfeito = v.em; } if (v.mexidas && v.mexidas.length) e.mexidas = (e.mexidas || []).concat(v.mexidas).slice(-40); },
-    /* o que foi lançado antes de a meta ser fixa: as horas que ainda estão aqui são contadas de novo, uma vez só, e o turno encerrado delas acompanha */
-    fixar_meta(e) { for (const id of semMetaFixa(e)) { refazMeta(e, id); const h = encerrado(e, id); if (h) h.mf = 1; } },
+    /* a regra da meta mudou: as horas que ainda estão aqui são contadas de novo, uma vez só, e o turno encerrado delas acompanha. 'regra' diz por qual elas já passaram: 1, a meta fixa;
+       2, o almoço, a troca e o fim num quadradinho só deles */
+    fixar_meta(e) { for (const id of semMetaFixa(e)) { refazMeta(e, id); const h = encerrado(e, id); if (h) h.mf = 1; } e.regra = REGRA; },
     /* arquivaram as linhas velhas da planilha de propósito: os turnos até esse dia ficam só no app, e ele para de perguntar */
     guardar_no_app(e, v) { e.so_app = Math.max(e.so_app || 0, v.ate); },
     desfazer(e, v, t) {
@@ -519,11 +525,12 @@
       const viva = s.situacao === 'rodando', ja = totais(e, s.id), h = v.fechamento;
       if (!(h.injetadas >= 0) || !(h.refugo >= 0) || !(h.cavidades > 0)) return nega('conta', 'Confira injetadas, refugo e cavidades.');
       if (viva) t = corta(e, s, t, v.fim_em);
-      /* o último apontamento leva a diferença: a soma dos apontamentos fica sempre igual à linha da planilha */
-      const dif = { cada: v.cada, apontamento_id: v.apontamento_id, injetadas: h.injetadas - ja.injetadas, refugo: h.refugo - ja.refugo, motivo: h.motivo_refugo_detalhe || '' };
-      if (viva || dif.injetadas || dif.refugo) { const a = aponta(e, s, viva ? t : ms(s.pausada_em), dif, 'fim'); a.qtd_pecas = h.qtd_pecas - ja.pecas; }
+      /* a soma dos apontamentos fica sempre igual à linha da planilha: o último leva o que faltava. Se na conferência o total baixou, sai das últimas horas dele, e nenhuma fica negativa */
+      const meus = e.apontamentos_hora.filter(a => a.sessao_id === s.id); espalha(meus, Math.min(0, h.injetadas - ja.injetadas), x => x.injetadas, (x, d) => { x.injetadas += d; x.qtd_pecas += d * x.cavidades; }); espalha(meus, Math.min(0, h.refugo - ja.refugo), x => x.refugo, (x, d) => { x.refugo += d; });
+      const ficou = totais(e, s.id), dif = { cada: v.cada, apontamento_id: v.apontamento_id, injetadas: h.injetadas - ficou.injetadas, refugo: h.refugo - ficou.refugo, motivo: h.motivo_refugo_detalhe || '' }; if (viva) s.trechos[s.trechos.length - 1].f = t;
+      if (viva || dif.injetadas || dif.refugo) { const a = aponta(e, s, viva ? t : ms(s.pausada_em), dif, 'fim'); a.qtd_pecas = h.qtd_pecas - ficou.pecas; }
       if (viva && v.pesou !== false) { if (v.kg_peca !== undefined) aprende(e, s, t, h.peso_sobra_mp, v.kg_peca); e.livro.push({ t, tipo: 'pesou', kg: arred(h.peso_sobra_mp, 2) }); }
-      if (viva) { s.trechos[s.trechos.length - 1].f = t; s.borracha.push({ t, tipo: 'sobrou', kg: arred(h.peso_sobra_mp, 2) }); }
+      if (viva) s.borracha.push({ t, tipo: 'sobrou', kg: arred(h.peso_sobra_mp, 2) });
       const pausa = e.pausas_jantar.filter(x => x.sessao_id === s.id && !x.finalizado_em).pop(); if (pausa) pausa.finalizado_em = iso(t);
       const fim = viva ? t : ms(s.pausada_em); cortaParadas(e, s, fim);
       e.historico_turnos.push(Object.assign({}, h, {
@@ -583,6 +590,9 @@
   }
   /* o estado de cada injetora viaja inteiro a cada gravação, então não pode crescer para sempre. Fica o dia de hoje (das 06h em diante) e tudo desde que
      começou quem ainda está com o turno aberto. O resto já está nas abas da planilha; aqui só sobra o resumo que as contas usam. */
+  const etiquetaDe = c => { const r = {}; for (const k of ['id', 'op', 'maquina', 'operador', 'peca', 'material', 'caixa_num', 'injetadas', 'qtd_pecas', 'refugo', 'lote_mp', 'lote_arame', 'fechado_em']) r[k] = c[k]; return r; };
+  /* as caixas desta injetora que ainda dá para imprimir de novo no tablet, a mais nova primeiro */
+  const etiquetas = e => (e.etq || []).filter(c => !e.historico_caixas.some(x => x.id === c.id)).concat(e.historico_caixas).sort((a, b) => ms(b.fechado_em) - ms(a.fechado_em));
   function enxuga(e, t) {
     /* antes de jogar fora o que já está na planilha, a régua das peças aprende com as coletas e com o refugo dos turnos que fecharam */
     const P = raiz.Parametros || (typeof module !== 'undefined' && module.exports ? require('./parametros.js') : null); if (P && P.aprende) P.aprende(e);
@@ -592,6 +602,8 @@
       const so = { apontamentos_hora: saiA, historico_caixas: saiC, resto: e.resto }, resto = {}, ops = new Set(Object.keys(e.resto).concat(saiA.map(a => a.op), saiC.map(c => c.op)));
       for (const op of ops) { const x = caixaAberta(so, op); if (x.inj || x.ref) resto[op] = { inj: x.inj, ref: x.ref }; }
       /* o turno encerrado que fica aqui sem o hora a hora dele: para mudar, vale o que está guardado na planilha */ const sem = new Set(saiA.concat(saiC).map(x => x.sessao_id)); for (const h of e.historico_turnos) if (sem.has(h.id)) h.magro = 1;
+      /* a caixa sai da conta, e a etiqueta dela continua à mão no tablet por um dia e meio: quem fechou às 5h55 ainda pode precisar de outra às 6h10 */
+      const etq = (e.etq || []).concat(saiC.map(etiquetaDe)).filter(c => ms(c.fechado_em) > t - 36 * HORA).slice(-24); if (etq.length) e.etq = etq; else delete e.etq;
       e.antes = feitasPorOrdem({ antes: e.antes, apontamentos_hora: saiA }); e.resto = resto; e.ult_caixa = parseInt(proximaCaixa(e), 10) - 1;
       e.apontamentos_hora = e.apontamentos_hora.filter(a => !velho(a.registrado_em)); e.historico_caixas = e.historico_caixas.filter(c => !velho(c.fechado_em));
     }
@@ -631,7 +643,7 @@
       parou || h.parada_inicio ? 'Sim' : 'Não', h.parada_inicio ? hm(ms(h.parada_inicio)) : '', h.parada_fim ? hm(ms(h.parada_fim)) : '', parou ? (h.parada_detalhe || h.motivo_parada) : h.paradas && h.paradas.length ? h.paradas[0][0] : (h.parada_inicio ? 'Manutenção' : ''), h.hora_extra === 'sim' ? (h.hora_extra_detalhe || 'Sim') : 'Não', h.refugo_arame || 0, h.lote_arame, LIBERACAO[h.liberacao1] || '', LIBERACAO[h.liberacao2] || '', horas(h.maquina_ms == null ? h.duracao_ms : h.maquina_ms), horas(h.manutencao_ms || 0), h.id, desempenho(h) == null ? '' : Math.round(arred(desempenho(h) * 100, 6)) + '%', refugoDe(h) == null ? '' : num(arred(refugoDe(h) * 100, 1)) + '%', h.parada_ms == null ? '' : horas(h.parada_ms)];
   }
 
-  const R = { MIN, HORA, DIA, FORMATO, TABELAS, LETRAS, ORIGINAIS, TURNOS, TROCOU, turnoPorId, poeTurnos, arrumaTurno, confereTurno, monta, trabalho, naMaquina, doTurnoNaMaquina, relogio, hNoMeio, diaDe, diaDoH, virada, comecoDoDia, vazio, aplicar, passar, separa, junta, rodando, pausadas, sessao, situacao, tempoUtil, somaTrechos, cronometro, tempoConserto, paradaAberta, tempoParada, paradasDe, motivoDe, porMotivo, pausasDe, estadosDoDia, somaEstados, filhos, corrige, tempoRodando, contaDesde, totais, kgTrecho, kgUsado, borrachaAgora, doProduto, pesosDe, pesoEm, caixaAberta, caixaErrada, proximaCaixa, feitasPorOrdem, enxuga, jaFez, casas, porHora, relogioHora, tempoDaMeta, semMetaFixa, metaAte, tetoBorracha, sobraPelaConta, sobraNaMaquina, fimDoTurno, corta, diaDoTurno, diaDaMaquina, foraDoHorario, semIntervalos, cafes, consertos, COLUNAS, linhaPlanilha, desempenho, refugoDe, iso, ms, arred, meiaNoite, diaProducao, hm, dma, horas, fmtKg, nomes: Object.keys(FN) };
+  const R = { MIN, HORA, DIA, FORMATO, TABELAS, LETRAS, ORIGINAIS, TURNOS, TROCOU, turnoPorId, poeTurnos, arrumaTurno, confereTurno, monta, trabalho, naMaquina, doTurnoNaMaquina, relogio, hNoMeio, diaDe, diaDoH, virada, comecoDoDia, vazio, aplicar, passar, separa, junta, rodando, pausadas, sessao, situacao, tempoUtil, somaTrechos, cronometro, tempoConserto, paradaAberta, tempoParada, paradasDe, motivoDe, porMotivo, pausasDe, estadosDoDia, somaEstados, filhos, corrige, tempoRodando, contaDesde, totais, kgTrecho, kgUsado, borrachaAgora, doProduto, pesosDe, pesoEm, caixaAberta, caixaErrada, proximaCaixa, feitasPorOrdem, enxuga, etiquetas, jaFez, casas, emenda, relogioHora, tempoDaMeta, semMetaFixa, metaAte, tetoBorracha, sobraPelaConta, sobraNaMaquina, fimDoTurno, corta, diaDoTurno, diaDaMaquina, foraDoHorario, semIntervalos, cafes, consertos, COLUNAS, linhaPlanilha, desempenho, refugoDe, iso, ms, arred, meiaNoite, diaProducao, hm, dma, horas, fmtKg, nomes: Object.keys(FN) };
   if (typeof module !== 'undefined' && module.exports) module.exports = R; else raiz.Regras = R;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -1457,7 +1469,7 @@
     const C = 170, r = 132, dia = R.diaDe(s), tu = R.turnoPorId(s.turno_id), d0 = Math.min(dia + tu.entra * MIN, s.trechos[0].i), d1 = Math.max(dia + tu.sai * MIN, t), g = x => 8 + (Math.min(d1, Math.max(d0, x)) - d0) / (d1 - d0) * 344;
     let v = `<path class="an-fundo" d="${arco(C, C, r, 8, 352)}"/>`;
     for (const p of tu.refeicoes) v += `<path class="an-prev" d="${arco(C, C, r, g(dia + p.de * MIN), g(dia + p.ate * MIN))}"/>`;
-    const hh = R.casas(e, s.id, s.trechos, min || 60); for (const a of R.porHora(hh.feitas, min || 60)) if (a.duracao_ms > 0) v += `<path class="an-gomo z-${zona(pctDe(a))}" d="${arco(C, C, r, g(R.ms(a.desde_em)) + 0.9, g(R.ms(a.registrado_em)) - 0.9)}"/>`;
+    const hh = R.casas(e, s.id, s.trechos, min || 60); for (const a of hh.feitas) if (a.duracao_ms > 0) v += `<path class="an-gomo z-${zona(pctDe(a))}" d="${arco(C, C, r, g(R.ms(a.desde_em)) + 0.9, g(R.ms(a.registrado_em)) - 0.9)}"/>`;
     /* manutenção: listrada, no lugar em que aconteceu */
     for (const m of e.manutencoes_maquina) for (const x of s.trechos) { const i = Math.max(x.i, R.ms(m.iniciado_em)), f = Math.min(x.f || t, m.finalizado_em ? R.ms(m.finalizado_em) : t); if (f > i) v += `<path class="an-conserto-f" d="${arco(C, C, r, g(i), g(f))}"/><path class="an-conserto" d="${arco(C, C, r, g(i), g(f))}"/>`; }
     /* pausa: um risco âmbar por cima da hora, porque ela continua valendo na conta */
@@ -1487,7 +1499,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
    que sabe se alguém está digitando. Antes de recarregar fica anotado onde a pessoa estava, e o app abre de novo no mesmo lugar. */
 (function (raiz) {
   'use strict';
-  const MIN = 60000, ouvintes = new Set(), avisa = () => { for (const f of ouvintes) f(); }, V = { atual: '2026-12-29 11:05' }; let nova = false, vem = '', desde = 0, falha = '', reg = null, pedido = null, aplicando = null, virou = false, ruins = 0, depois = 0;
+  const MIN = 60000, ouvintes = new Set(), avisa = () => { for (const f of ouvintes) f(); }, V = { atual: '2026-12-29 15:13' }; let nova = false, vem = '', desde = 0, falha = '', reg = null, pedido = null, aplicando = null, virou = false, ruins = 0, depois = 0;
   addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); pedido = ev; avisa(); }); addEventListener('appinstalled', () => { pedido = null; avisa(); });
   const pergunta = (w, q) => new Promise(ok => { const c = new MessageChannel(), t = setTimeout(() => ok(null), 1500); c.port1.onmessage = ev => { clearTimeout(t); ok(ev.data); }; try { w.postMessage(q, [c.port2]); } catch (e) { clearTimeout(t); ok(null); } });
   /* w é a versão que está esperando. Sem w: outra janela deste aparelho já trocou, e esta só precisa recarregar */
@@ -1651,7 +1663,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         <button class="modo dest" data-ac="modo-operador">${ic('pessoa', 'g')}<b>Operador</b><span>Apontar a produção na injetora</span></button>
         <button class="modo" data-ac="modo-aovivo">${ic('pulso', 'g')}<b>Máquinas ao vivo</b><span>${rod} de ${qs.length} em uso agora</span><em class="pontos">${qs.map(q => `<i class="s-${q.st}" title="${esc(q.nome)}"></i>`).join('')}</em></button>
         <button class="modo" data-ac="modo-resp">${ic('chave', 'g')}<b>Responsável</b><span>${ch ? plural(ch, 'chamado aberto', 'chamados abertos') : fe ? '' : 'Nenhum chamado aberto'}${ch && fe ? ', ' : ''}${fe ? plural(fe, 'turno sem encerrar', 'turnos sem encerrar') : ''}</span></button>
-        <button class="modo" data-ac="modo-admin">${ic('cadeado', 'g')}<b>Admin</b><span>Cadastros, histórico e planilha</span></button></div></section>`;
+        <button class="modo" data-ac="modo-admin">${ic('cadeado', 'g')}<b>Admin</b><span>Cadastros, histórico e planilha</span></button></div><button class="bt modo-etq" data-ac="etiquetas">${ic('impressora')}Imprimir de novo uma etiqueta</button></section>`;
     },
     turno() {
       const ag = turnosDeAgora(B.agora()).map(x => x.id);
@@ -1695,7 +1707,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
             <div class="mnt${mnt ? ' teve' : ''}"><i></i><b>${mnt ? dur(mnt) : '0 min'}</b><span>em manutenção</span></div>${emPausa >= MIN || par ? `<div class="mnt pau teve"><i></i><b>${emPausa >= MIN ? dur(emPausa) : '0 min'}</b><span>em pausa</span></div>` : ''}</div>
           <div class="num n1"><span>Produzido</span><b>${int(tot.boas)}</b><small>peças boas</small></div>
           <div class="num n2 r-${tot.pecas ? (tot.refugo / tot.pecas >= 0.05 ? 'baixo' : tot.refugo / tot.pecas >= 0.02 ? 'medio' : 'bom') : 'calc'}"><span>Refugo</span><b>${int(tot.refugo)}</b><small>${tot.pecas ? dec(tot.refugo / tot.pecas * 100) + '% das peças' : 'nenhum ainda'}</small></div>
-          <div class="num n3"><span>Caixas</span><b>${int(tot.caixas)}</b><small>fechadas</small></div>
+          ${R.etiquetas(e).length ? `<button class="num n3" data-ac="etiquetas" aria-label="Caixas fechadas: ${int(tot.caixas)}. Tocar para imprimir uma etiqueta de novo"><span>Caixas</span><b>${int(tot.caixas)}</b><small>${ic('impressora')}etiquetas</small></button>` : `<div class="num n3"><span>Caixas</span><b>${int(tot.caixas)}</b><small>fechadas</small></div>`}
           <div class="num n4"><span>Falta da OP</span><b>${int(Math.max(0, o.qtd_restante || 0))}</b><small>${pct}% pronta</small></div></div>
         <div class="horas"><h2>Hora a hora${somTravado() ? `<em class="som-nao">${ic('mudo')}toque na tela para ligar o som</em>` : ''}</h2><ol data-rola="horas" data-fim="1">${horasDe(q, producaoDe(s)).filter(x => !x.prox).map(x => quadrinho(q, x)).join('')}<li class="hora prox"><button data-ac="hora"><span>Próximo em</span><b data-v="prox">${proximo(q)}</b><small>${hh.aberta && hh.aberta.injetadas ? `${int(hh.aberta.injetadas)} já ${hh.aberta.injetadas === 1 ? 'contada' : 'contadas'}` : 'apontar já'}</small></button></li></ol></div>
  ${par ? fitaPausa(q) : fitaBorracha(q, o)}
@@ -1751,8 +1763,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   function decorrido(q) { const d = R.relogioHora(q.e, q.s, INTERVALO()); return R.semIntervalos(d, q.t, R.consertos(q.e, q.t)); }
   const proximo = q => { const f = INTERVALO() * MIN - decorrido(q); return f > 0 ? `${p2(Math.floor(f / MIN))}:${p2(Math.floor(f / 1000) % 60)}` : 'agora'; };
   /* ---------- hora a hora: um quadradinho por hora ----------
-     É o mesmo na tela do operador e na janela da injetora. O pedaço de quem parou para o almoço, trocou ou encerrou logo depois da contagem soma na hora anterior dele:
-     assim cada quadradinho é uma hora de trabalho, e não um pedaço. O último é a hora que está correndo. Tocou, aparece o que aconteceu naquele tempo. */
+     É o mesmo na tela do operador e na janela da injetora. O que a pessoa contou ao parar para o almoço, passar a máquina ou encerrar fica num quadradinho só dele, com o desenho do
+     motivo: o hora a hora não soma com ele. O último é a hora que está correndo. Tocou, aparece o que aconteceu naquele tempo. */
   const faltaHora = q => INTERVALO() * MIN - decorrido(q), atrasoHora = q => { if (!q.s || q.conserto) return 0; const a = Math.floor(-faltaHora(q) / MIN); return a >= 5 ? a : 0; };
   const proxTx = q => { const f = faltaHora(q), a = atrasoHora(q); return a ? dur(a * MIN) : f > 0 ? `${Math.ceil(f / MIN)} min` : 'agora'; };
   const producaoDe = s => ({ id: s.id, turno: s.turno_id, operador: s.operador, situacao: s.situacao, trechos: s.trechos.map(x => [x.i, x.f]) }), NADA = { injetadas: 0, refugo: 0, motivos: [] };
@@ -1761,7 +1773,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const dia = R.comecoDoDia(q.t), l = [];
     for (const p of so ? [so] : X.producoes(q.e, R.diaDaMaquina(q.t))) {
       const s = R.sessao(q.e, p.id), c = R.casas(q.e, p.id, s ? s.trechos : p.trechos.map(([i, f]) => ({ i, f })), INTERVALO()), viva = p.situacao === 'rodando';
-      for (const a of R.porHora(c.feitas.concat(!viva && c.aberta ? [c.aberta] : []), INTERVALO())) if (so || s || R.ms(a.registrado_em) > dia) l.push({ p, a, de: R.ms(a.desde_em), t: R.ms(a.registrado_em) });
+      for (const a of c.feitas.concat(!viva && c.aberta ? [c.aberta] : [])) if (so || s || R.ms(a.registrado_em) > dia) l.push({ p, a, de: R.ms(a.desde_em), t: R.ms(a.registrado_em), ate: R.ms(a.ate_em || a.registrado_em) });
       if (viva) l.push({ p, prox: true, a: c.aberta || NADA, de: c.base, t: Infinity });
     }
     return l.sort((a, b) => a.t - b.t);
@@ -1772,28 +1784,32 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const contagensDe = (q, x) => { if (x.prox || !R.sessao(q.e, x.p.id)) return null; const l = q.e.apontamentos_hora.filter(a => a.sessao_id === x.p.id && R.ms(a.registrado_em) > x.de && R.ms(a.registrado_em) <= x.t), soma = k => l.reduce((n, a) => n + a[k], 0); return l.length && soma('injetadas') === x.a.injetadas && soma('refugo') === x.a.refugo ? l : null; };
   /* o quadradinho em que esta contagem está */
   const casaDa = (q, a) => { const t = R.ms(a.registrado_em), x = horasDe(q).find(y => y.p.id === a.sessao_id && t > y.de && (y.prox || t <= y.t)); return x ? chaveHora(x) : null; };
+  /* a refeição daquela hora, pelo nome que o Admin deu. Longe do horário dela a pessoa só saiu da máquina */
+  const refPerto = (tu, dia, t) => { const m = Math.round((t - dia) / MIN), longe = r => Math.max(r.de - m, m - r.ate, 0), r = ((tu && tu.refeicoes) || []).slice().sort((a, b) => longe(a) - longe(b))[0]; return r && longe(r) <= 75 ? r.nome : ''; };
+  const diaDaProd = (q, p) => { const s = R.sessao(q.e, p.id), h = s ? null : q.e.historico_turnos.find(k => k.id === p.id); return s ? R.diaDe(s) : h ? R.diaDoH(h) : R.diaDaMaquina(p.trechos.length ? p.trechos[0][0] : q.t); };
+  /* a contagem que não é de uma hora cheia: por que ela foi feita ali. [desenho, como se diz] */
+  const parouPor = (q, x) => { if (!x.a.parou) return null; if (x.a.parou === 'fim') return ['fim', 'até encerrar']; const r = refPerto(R.turnoPorId(x.p.turno), diaDaProd(q, x.p), x.t); return r ? ['prato', `até ${oA(r, 'o', 'a')}`] : ['trocaPessoa', 'até sair da máquina']; };
   /* na tela do operador */
-  const quadrinho = (q, x) => { const a = x.a, p = X.pctDe(a); return `<li class="hora z-${X.zona(p)}" style="--p:${Math.min(120, Math.round(p || 0))}"><button data-ac="hora-ver" data-maq="${q.id}" data-id="${esc(chaveHora(x))}"><span>${hm(x.t)}</span><b>${int(a.injetadas)}</b><i class="nivel"></i><small>${a.refugo ? int(a.refugo) + ' ref' : ''}</small></button></li>`; };
+  const quadrinho = (q, x) => { const a = x.a, p = X.pctDe(a), pq = parouPor(q, x); return `<li class="hora z-${X.zona(p)}${pq ? ' parte' : ''}" style="--p:${Math.min(120, Math.round(p || 0))}"><button data-ac="hora-ver" data-maq="${q.id}" data-id="${esc(chaveHora(x))}"><span>${pq ? ic(pq[0]) : ''}${hm(x.t)}</span><b>${int(a.injetadas)}</b><i class="nivel"></i><small>${a.refugo ? int(a.refugo) + ' ref' : ''}</small></button></li>`; };
   /* no ao vivo, no cartão do Responsável e no turno do histórico: a casa enche até onde a pessoa chegou da meta, e o tracejado é a meta. m: numa janela, em que uma fica marcada porque está aberta */
   function casaHora(q, x, m) {
     const a = x.a, k = chaveHora(x), on = !!m && m.casa === k, tag = m ? 'button' : 'li', at = `data-ac="hora-ver" data-maq="${q.id}" data-id="${esc(k)}"${m ? ` aria-expanded="${on}"` : ''}`, o = on ? ' on' : '';
     if (x.prox) { const tarde = atrasoHora(q), f = faltaHora(q); return q.conserto ? `<${tag} class="hq corre conserto${o} t${x.p.turno}" ${at}><span class="hq-c">${ic('chave')}</span><span>parada</span></${tag}>` : `<${tag} class="hq corre${tarde ? ' tarde' : ''}${o} t${x.p.turno}" ${at}><span class="hq-c"><b data-v="prox-m" data-id="${q.id}">${proxTx(q)}</b></span><span>${tarde ? 'atrasado' : f > 0 ? `às ${hm(q.t + f)}` : 'apontar'}</span>${a.injetadas ? `<small class="ja">${int(a.injetadas)} já</small>` : ''}</${tag}>`; }
-    const p = X.pctDe(a), diz = `${plural(a.injetadas, 'injetada', 'injetadas')}${p == null ? '' : `, ${Math.round(p)}% da meta`}${a.refugo ? `, ${int(a.refugo)} de refugo` : ''}`;
-    return `<${tag} class="hq z-${X.zona(p)}${o}" ${at} style="--p:${Math.min(120, Math.round(p || 0))}" data-dica="${esc(primeiro(x.p.operador))}, ${hm(x.de)} às ${hm(x.t)}|${diz}"><span class="hq-c"><i></i><b>${int(a.injetadas)}</b></span><span>${hm(x.t)}</span>${m && p != null ? `<small class="pc">${Math.round(p)}%</small>` : ''}${a.refugo ? `<small>${int(a.refugo)} ref</small>` : ''}</${tag}>`;
+    const p = X.pctDe(a), pq = parouPor(q, x), diz = `${plural(a.injetadas, 'injetada', 'injetadas')}${p == null ? '' : `, ${Math.round(p)}% da meta`}${a.refugo ? `, ${int(a.refugo)} de refugo` : ''}`;
+    return `<${tag} class="hq z-${X.zona(p)}${pq ? ' parte' : ''}${o}" ${at} style="--p:${Math.min(120, Math.round(p || 0))}" data-dica="${esc(primeiro(x.p.operador))}, ${hm(x.de)} às ${hm(x.t)}${pq ? `, ${esc(pq[1])}` : ''}|${diz}"><span class="hq-c"><i></i><b>${int(a.injetadas)}</b></span><span>${pq ? ic(pq[0]) : ''}${hm(x.t)}</span>${m && p != null ? `<small class="pc">${Math.round(p)}%</small>` : ''}${a.refugo ? `<small>${int(a.refugo)} ref</small>` : ''}</${tag}>`;
   }
   function tiraHoras(q) {
     const l = horasDe(q), g = []; if (!l.length) return ''; for (const x of l) { const u = g[g.length - 1]; if (u && u.p.id === x.p.id) u.l.push(x); else g.push({ p: x.p, l: [x] }); }
     return `<div class="tira" data-rola="tira-${q.id}" data-fim="1">${g.map(x => `<div class="tg t${x.p.turno}${x.l.length < 3 ? ' curto' : ''}">${g.length < 2 ? '' : `<span class="tg-n"><span>${letra(x.p.turno)}<b>${esc(primeiro(x.p.operador))}</b></span></span>`}<ol>${x.l.map(y => casaHora(q, y)).join('')}</ol></div>`).join('')}</div>`;
   }
-  /* no cartão do ao vivo: as horas do turno que está nele, numa fileira só */
-  const horasDoTurno = (q, turno) => horasDe(q).filter(x => x.p.turno === turno).map(x => casaHora(q, x)).join('');
+  /* no cartão do ao vivo: as horas de quem está nele, numa fileira só. c: uma linha do ao vivo, com a pessoa ou, sem ninguém, só o turno */
+  const daLinha = (c, x) => (c.ps.length ? c.ps.some(p => p.id === x.p.id) : x.p.turno === c.id), horasDoTurno = (q, c) => horasDe(q).filter(x => daLinha(c, x)).map(x => casaHora(q, x)).join('');
   /* ---------- o que aconteceu naquela hora ----------
      Tudo o que o app registrou de uma contagem até a outra, na ordem: quem pegou a máquina, o que contou, borracha, pausa, manutenção, chamado e coleta. A caixa não entra: aqui é só o hora a hora */
   function fatosDaHora(q, x) {
-    const e = q.e, de = x.de, ate = x.prox ? q.t : x.t, id = x.p.id, tr = x.p.trechos, l = [], cabe = v => { const t = typeof v === 'number' ? v : R.ms(v); return t > de && t <= ate; }, poe = (t, i, tx, ...d) => l.push({ t, i, tx, d: d.filter(Boolean).join('. ') });
+    const e = q.e, de = x.de, ate = x.prox ? q.t : x.ate || x.t, id = x.p.id, tr = x.p.trechos, l = [], cabe = v => { const t = typeof v === 'number' ? v : R.ms(v); return t > de && t <= ate; }, poe = (t, i, tx, ...d) => l.push({ t, i, tx, d: d.filter(Boolean).join('. ') });
     const s = R.sessao(e, id), h = s ? null : e.historico_turnos.find(k => k.id === id), dia = s ? R.diaDe(s) : h ? R.diaDoH(h) : R.diaDaMaquina(de), tu = R.turnoPorId(x.p.turno), meus = e.apontamentos_hora.filter(a => a.sessao_id === id && cabe(a.registrado_em)), junto = new Set();
-    /* a refeição daquela hora, pelo nome que o Admin deu. Longe do horário dela a pessoa só saiu da máquina */
-    const ref = t => { const m = Math.round((t - dia) / MIN), longe = r => Math.max(r.de - m, m - r.ate, 0), r = ((tu && tu.refeicoes) || []).slice().sort((a, b) => longe(a) - longe(b))[0]; return r && longe(r) <= 75 ? r.nome : ''; };
+    const ref = t => refPerto(tu, dia, t);
     const conta = as => { const n = as.reduce((k, a) => k + a.injetadas, 0), r = as.reduce((k, a) => k + a.refugo, 0); return [n > 0 ? `Contou ${meus.some(b => !as.includes(b) && b.injetadas > 0 && b.registrado_em < as[0].registrado_em) ? 'mais ' : ''}${plural(n, 'injetada', 'injetadas')}` : n < 0 ? `Tirou ${plural(-n, 'injetada contada', 'injetadas contadas')} a mais` : '', r > 0 ? `${int(r)} de refugo` : r < 0 ? `${int(-r)} de refugo a menos` : '', ...as.map(a => esc(a.motivo))]; }, durou = (i, f) => (f ? `${dur(f - i)}, das ${hm(i)} às ${hm(f)}` : `Desde as ${hm(i)}, há ${dur(q.t - i)}`);
     tr.forEach(([i], k) => { if (i < de || i >= ate) return; if (!k) return poe(i, 'pessoa', 'Pegou a máquina'); const f = tr[k - 1][1], r = ref(f); poe(i, 'roda', r ? `Voltou ${oA(r, 'do', 'da')}` : 'Voltou para a máquina', `Ficou ${dur(i - f)} fora`); });
     for (const [i, f] of R.cafes(x.p.turno, de, ate)) if (i < ate && f > de) poe(i, 'xicara', 'Café', dur(f - i));
@@ -1820,10 +1836,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       ${l.length ? `<ul class="qh-l">${l.map(f => `<li>${ic(f.i)}<b>${hm(f.t)}</b><span>${f.tx}${f.d ? `<small>${f.d}.</small>` : ''}</span></li>`).join('')}</ul>` : `<p class="sub">Nada registrado desde as ${hm(x.de)}.</p>`}`;
   }
   /* os quadradinhos da janela da injetora. O que foi tocado abre logo embaixo da fileira dele: a grade preenche o resto da fileira antes */
-  /* c: só as horas de um turno. curto: na lista de todos os turnos, sem a linha que explica, que se repetiria em cada um */
+  /* c: só as horas de uma linha do ao vivo. curto: na lista de todos os turnos, sem a linha que explica, que se repetiria em cada um */
   function quadradinhos(q, m, so, c, curto) {
-    const tu = c && !c.so ? c : null, l = horasDe(q, so).filter(x => !tu || x.p.turno === tu.id), t = l.reduce((n, x) => n + x.a.injetadas, 0); if (!l.length) return `<p class="vazio">Ainda sem contagem ${tu ? `no ${tu.nome}` : 'hoje'}.</p>`;
-    return `<div class="hqs">${l.map(x => casaHora(q, x, m) + (m.casa !== chaveHora(x) ? '' : `<section class="qh t${x.p.turno}"><header>${so ? `<h4>${x.prox ? 'Agora,' : 'Das'} ${tempoHora(x)}</h4>` : `${letra(x.p.turno)}<h4>${esc(x.p.operador)}<small>${x.prox ? 'Agora,' : 'Das'} ${tempoHora(x)}</small></h4>`}${U.tela === 'admin' && !so ? `<button class="bt" data-ac="corrige" data-id="${esc(x.p.id)}">${ic('lapis')}Corrigir</button>` : ''}</header>${U.tela === 'admin' ? window.Terminal.kit.caixaNaHora(q, x, m) : ''}${horaAberta(q, x)}</section>`)).join('')}</div>${curto ? '' : `<p class="hqs-p">${so ? '' : `<b>${int(t)}</b> ${t === 1 ? 'injetada' : 'injetadas'} ${tu ? `no ${tu.nome}` : 'hoje'}. `}Toque num quadradinho para ver o que aconteceu naquela hora.</p>`}`;
+    const tu = c && !c.so ? c : null, l = horasDe(q, so).filter(x => !tu || daLinha(tu, x)), t = l.reduce((n, x) => n + x.a.injetadas, 0); if (!l.length) return `<p class="vazio">Ainda sem contagem ${tu ? `no ${tu.nome}` : 'hoje'}.</p>`;
+    return `<div class="hqs">${l.map(x => casaHora(q, x, m) + (m.casa !== chaveHora(x) ? '' : `<section class="qh t${x.p.turno}"><header>${so ? `<h4>${x.prox ? 'Agora,' : 'Das'} ${tempoHora(x)}</h4>` : `${letra(x.p.turno)}<h4>${esc(x.p.operador)}<small>${x.prox ? 'Agora,' : 'Das'} ${tempoHora(x)}</small></h4>`}${U.tela === 'admin' && !so ? `<button class="bt" data-ac="corrige" data-id="${esc(x.p.id)}">${ic('lapis')}Corrigir</button>` : ''}</header>${U.tela === 'admin' ? window.Terminal.kit.caixaNaHora(q, x, m) : ''}${horaAberta(q, x)}</section>`)).join('')}</div>${curto ? '' : `<p class="hqs-p">${so ? '' : `<b>${int(t)}</b> ${t === 1 ? 'injetada' : 'injetadas'} ${tu && tu.ps.length ? `de ${esc(primeiro(tu.ps[0].operador))} no ${tu.nome}` : tu ? `no ${tu.nome}` : 'hoje'}. `}Toque num quadradinho para ver o que aconteceu naquela hora.</p>`}`;
   }
   function pausada(q) {
     const ps = q.pausadas.slice().sort((a, b) => a.trechos[0].i - b.trechos[0].i), u = q.quem, r = refeicaoDe(u), mp = minutoDe(u, R.ms(u.pausada_em)), falta = r ? Math.round((R.diaDe(u) + r.ate * MIN - q.t) / MIN) : 0, dentro = r && mp >= r.de - 30 && mp < r.ate;
@@ -1837,7 +1853,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const sai = tx => `<button class="bt grande sai" data-ac="inicio">${ic(U.visita ? 'volta' : 'casa')}${tx}</button>`;
   const longo = v => (String(v || '').length > 8 ? ' class="longo"' : ''), campoG = (c, tx, v, cl) => `<button class="campo-g ${cl || ''}" data-ac="tec" data-campo="${c}"><span>${tx}</span><b${c === 'lote' ? longo(v) : ''}>${v == null ? '–' : v}</b></button>`;
   const JAN = {
-    hora(m) { const q = le(U.maq); if (m.conf) return confirma(q, m, somaHora(q, m), 'Confirma esta contagem?', 'hora-ok', 'Confirmar'); return janela('Apontamento de produção', `${desdeQuando(q)}<div class="par">${campoG('inj', 'Injetadas', m.inj, 'verde')}${campoG('ref', 'Refugo', m.ref, 'vermelho')}</div>${q.parada ? `<h3>A máquina está em pausa desde ${hm(R.ms(q.parada.iniciado_em))}. Ela já voltou?</h3><div class="escolhas">${[['nao', 'Continua parada'], ['sim', 'Já voltou']].map(([k, tx]) => `<button class="escolha${m.voltou === k ? ' sel' : ''}" data-ac="hora-voltou" data-id="${k}">${tx}</button>`).join('')}</div>` : ''}<textarea id="obs" placeholder="Aconteceu alguma coisa? (opcional)">${esc(m.obs)}</textarea>${erro(m)}<button class="bt primario grande" data-ac="hora-ok">Enviar apontamento</button>${m.cobrado ? sai('Sair e apontar depois') : ''}`, { trava: m.cobrado, classe: 'alerta t' + q.s.turno_id }); },
+    hora(m) { const q = le(U.maq); if (m.conf) return confirma(q, m, soma(q, m), 'Confirma esta contagem?', 'hora-ok', 'Confirmar'); return janela('Apontamento de produção', `${desdeQuando(q, m)}<div class="par">${campoG('inj', 'Injetadas', m.n, 'verde')}${campoG('ref', 'Refugo', int(m.r || 0), 'vermelho')}</div>${q.parada ? `<h3>A máquina está em pausa desde ${hm(R.ms(q.parada.iniciado_em))}. Ela já voltou?</h3><div class="escolhas">${[['nao', 'Continua parada'], ['sim', 'Já voltou']].map(([k, tx]) => `<button class="escolha${m.voltou === k ? ' sel' : ''}" data-ac="hora-voltou" data-id="${k}">${tx}</button>`).join('')}</div>` : ''}<textarea id="obs" placeholder="Aconteceu alguma coisa? (opcional)">${esc(m.obs)}</textarea>${erro(m)}<button class="bt primario grande" data-ac="hora-ok">Enviar apontamento</button>${m.cobrado ? sai('Sair e apontar depois') : ''}`, { trava: m.cobrado, classe: 'alerta t' + q.s.turno_id }); },
     passou(m) {
       const q = le(U.maq), s = q.s, nome = esc(primeiro(s.operador)); return janela(`O turno de ${nome} acabou`, `<p class="sub">Era até as ${hmd(R.fimDoTurno(s))}, há ${dur(passou(s, q.t) * MIN)}. A última contagem foi às ${hmd(R.contaDesde(q.e, s))}.</p><div class="col"><button class="bt primario grande" data-ac="passou-fim">${ic('fim')}Encerrar o turno de ${nome}</button><button class="bt grande" data-ac="passou-segue">${nome} continua, é hora extra</button>${sai('Sair e decidir depois')}</div>`, { trava: true, classe: 'alerta t' + s.turno_id });
     },
@@ -1861,10 +1877,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     /* só o que está na caixa. A produção é a do hora a hora, e fechar a caixa não mexe nela nem no relógio da próxima hora */
     caixa(m) {
       const q = le(U.maq), s = q.s, x = somaCaixa(q, m), tit = `Fechar caixa ${numCaixa(q.e)}`, ult = q.e.historico_caixas.filter(c => c.op === s.op).pop(); if (m.conf) return confirma(q, m, x, tit, 'caixa-ok', 'Confirmar e fechar');
-      return janela(tit, `<h3 class="perg">Quantas injetadas contém na caixa?</h3><p class="nota desde">${ic('caixa')}<span>Só o que está <b>nesta caixa</b>${ult ? `, desde as <b>${hmd(R.ms(ult.fechado_em))}</b>` : ''}. É para a etiqueta: não soma no hora a hora.</span></p><div class="par">${campoG('inj', 'Injetadas na caixa', m.n, 'verde')}${campoG('ref', 'Refugo na caixa', int(m.r || 0), 'vermelho')}</div>${m.n == null || !x.como ? '' : `<dl class="soma"><div class="tot"><dt>Peças boas<small>é o que vai na etiqueta</small></dt><dd>${int(x.boas)}</dd></div></dl>`}<div class="par">${campoG('lote', 'Lote da borracha', esc(m.lote))}${campoG('arame', 'Lote do arame', esc(m.arame))}</div>${erro(m)}<button class="bt primario grande" data-ac="caixa-ok">Fechar caixa</button>`);
+      return janela(tit, `<h3 class="perg">Quantas injetadas contém na caixa?</h3><p class="nota desde">${ic('caixa')}<span>Só o que está <b>nesta caixa</b>${ult ? `, desde as <b>${hmd(R.ms(ult.fechado_em))}</b>` : ''}. É para a etiqueta: não soma no hora a hora.</span></p><div class="par">${campoG('inj', 'Injetadas na caixa', m.n, 'verde')}${campoG('ref', 'Refugo na caixa', int(m.r || 0), 'vermelho')}</div>${m.n == null || !x.como ? '' : `<dl class="soma"><div class="tot"><dt>Peças boas<small>é o que vai na etiqueta</small></dt><dd>${int(x.boas)}</dd></div></dl>`}<div class="par">${campoG('lote', 'Lote da borracha', esc(m.lote))}${campoG('arame', 'Lote do arame', esc(m.arame))}</div>${erro(m)}<button class="bt primario grande" data-ac="caixa-ok">Fechar caixa</button>${!m.fim && R.etiquetas(q.e).length ? `<button class="bt grande" data-ac="etiquetas">${ic('impressora')}Imprimir de novo uma etiqueta</button>` : ''}`);
+    },
+    /* imprimir de novo: qualquer caixa desta injetora, de hoje ou da noite passada, de quem quer que tenha fechado. livre: veio da tela de entrada, então dá para escolher a injetora */
+    etiquetas(m) {
+      const q = le(m.maq), l = R.etiquetas(q.e), hoje = R.meiaNoite(q.t); return janela(m.livre ? 'Imprimir etiqueta de novo' : `Etiquetas da ${esc(q.nome)}`, `${m.livre ? `<div class="escolhas">${B.maquinas().map(x => `<button class="escolha${x.id === m.maq ? ' sel' : ''}" data-ac="etq-maq" data-id="${x.id}">${esc(x.nome)}</button>`).join('')}</div>` : ''}${l.length ? `<p class="sub">Toque na caixa para imprimir a etiqueta de novo.</p><div class="lista curta etqs" data-rola="etqs-${esc(m.maq)}">${l.map(c => `<button class="item" data-ac="etq" data-id="${esc(c.id)}"><span class="op-num">${esc(c.caixa_num)}</span><span class="it-tx"><b>${plural(c.qtd_pecas - c.refugo, 'peça', 'peças')}, ${esc(c.peca)}</b><span>${R.ms(c.fechado_em) < hoje ? 'ontem, ' : ''}${hm(R.ms(c.fechado_em))}, ${esc(nomeCurto(c.operador))}</span></span>${ic('impressora')}</button>`).join('')}</div>` : `<p class="vazio">Nenhuma caixa fechada na ${esc(q.nome)} de ontem para cá.</p>`}`, { classe: 'alta' });
     },
     /* na tela aparece a mesma etiqueta que sai no papel. Se outro aparelho fechou caixa nesta injetora no mesmo instante, o número muda, e a que já saiu não vale */
-    etiqueta(m) { const c = B.tabela('historico_caixas').find(x => x.id === m.cx), d = m.d = c ? daCaixa(c) : m.d, ce = daCentral(), bi = ce ? ce.botao(m) : { tx: 'Imprimir por este aparelho' }; return janela('Caixa fechada', `${m.inj == null ? '' : `<p class="nota">${ic('certo')}<span><b>Caixa com ${plural(m.inj, 'injetada', 'injetadas')}.</b> A próxima caixa começa do zero.</span></p>`}${m.saiu && m.saiu !== d.num ? `<p class="nota atencao">${ic('alerta')}<span><b>O número mudou de ${esc(m.saiu)} para ${esc(d.num)}.</b> Rasgue a que saiu e imprima de novo.</span></p>` : ''}${ce ? ce.recado(m) : ''}<div class="etiqueta">${papel(d)}</div><div class="par"><button class="bt grande" data-ac="${m.fim ? 'fim-depois' : 'fecha'}">${m.fim ? 'Continuar encerrando' : 'Fechar'}</button><button class="bt primario grande" data-ac="imprimir" ${bi.off ? 'disabled' : ''}>${bi.tx}</button></div>${bi.aqui ? '<button class="bt grande" data-ac="imprimir-aqui">Imprimir por este aparelho</button>' : ''}`); },
+    etiqueta(m) { const c = B.tabela('historico_caixas').find(x => x.id === m.cx), d = m.d = c ? daCaixa(c) : m.d, ce = daCentral(), bi = ce ? ce.botao(m) : { tx: 'Imprimir por este aparelho' }; return janela(m.lista ? `Etiqueta da caixa ${esc(d.num)}` : 'Caixa fechada', `${m.inj == null ? '' : `<p class="nota">${ic('certo')}<span><b>Caixa com ${plural(m.inj, 'injetada', 'injetadas')}.</b> A próxima caixa começa do zero.</span></p>`}${m.saiu && m.saiu !== d.num ? `<p class="nota atencao">${ic('alerta')}<span><b>O número mudou de ${esc(m.saiu)} para ${esc(d.num)}.</b> Rasgue a que saiu e imprima de novo.</span></p>` : ''}${ce ? ce.recado(m) : ''}<div class="etiqueta">${papel(d)}</div><div class="par"><button class="bt grande" data-ac="${m.lista ? 'etq-volta' : m.fim ? 'fim-depois' : 'fecha'}">${m.lista ? 'Voltar' : m.fim ? 'Continuar encerrando' : 'Fechar'}</button><button class="bt primario grande" data-ac="imprimir" ${bi.off ? 'disabled' : ''}>${bi.tx}</button></div>${bi.aqui ? '<button class="bt grande" data-ac="imprimir-aqui">Imprimir por este aparelho</button>' : ''}`); },
     chamar(m) { const q = le(U.maq); if (q.chamado) return janela('Chamado aberto', `<p class="sub">${esc(q.chamado.motivo)}${q.chamado.detalhe ? ': ' + esc(q.chamado.detalhe) : ''}. Aberto há ${dur(q.t - R.ms(q.chamado.criado_em))}, o responsável já vê no painel.</p><div class="par"><button class="bt grande" data-ac="fecha">Fechar</button><button class="bt primario grande" data-ac="resolve" data-id="${q.chamado.id}" data-maq="${q.id}">Já foi resolvido</button></div>`); return janela('Chamar responsável', `<div class="escolhas uma">${B.tabela('motivos').filter(x => x.categoria === 'chamado').sort((a, b) => a.ordem - b.ordem).map(x => `<button class="escolha${m.mot === x.texto ? ' sel' : ''}" data-ac="chamar-mot" data-id="${esc(x.texto)}">${esc(x.texto)}</button>`).join('')}</div>${m.mot ? `<textarea id="obs" placeholder="${m.mot === 'Outro' ? 'Descreva o problema' : 'Quer explicar? (opcional)'}">${esc(m.obs)}</textarea>` : ''}${erro(m)}<button class="bt primario grande" data-ac="chamar-ok" ${m.mot ? '' : 'disabled'}>${ic('sino')}Chamar</button>`); },
     parar(m) {
       const l = B.tabela('motivos').filter(x => x.categoria === 'parada' && !['Não houve parada', 'Manutenção'].includes(x.texto)).sort((a, b) => a.ordem - b.ordem);
@@ -1877,8 +1897,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     resumo(m) { const h = m.h, p = h.meta_hora * h.duracao_ms > 0 ? Math.round(h.injetadas * 100 / (h.meta_hora * h.duracao_ms / R.HORA)) : null, l = R.linhaPlanilha(h), q = le(U.maq); return janela('Turno encerrado', `<div class="res z-${X.zona(p)}">${p == null ? '' : X.medidor(p)}<b>${p == null ? '–' : p + '%'}</b><h2>${esc(h.operador)}</h2><p>${int(h.injetadas)} injetadas, ${int(h.total_produzido)} peças boas e ${int(h.refugo)} de refugo em <b>${R.horas(h.maquina_ms)}</b> de máquina${h.manutencao_ms ? `, com ${dur(h.manutencao_ms)} em manutenção` : ''}${h.paradas && h.paradas.length ? `${h.manutencao_ms ? ' e' : ', com'} ${dur(h.parada_ms)} em pausa` : ''}.</p></div><details class="linha"><summary>Ver a linha que vai para a planilha</summary><dl>${R.COLUNAS.map((c, i) => `<div><dt>${esc(c)}</dt><dd>${l[i] === '' ? '–' : esc(l[i])}</dd></div>`).join('')}</dl></details><div class="col">${PAINEL.includes(U.tela) ? `<button class="bt primario grande" data-ac="inicio">${U.tela === 'responsavel' ? 'Voltar aos chamados' : 'Voltar'}</button>` : `${q.pausadas.map(x => faltaEncerrar(x, q.t) ? `<button class="bt grande" data-ac="falta-enc" data-id="${x.id}">${letra(x.turno_id)}Encerrar o turno de ${esc(primeiro(x.operador))}</button>` : q.s ? '' : `<button class="bt primario grande t${x.turno_id}" data-ac="retomar" data-para="${x.id}">${letra(x.turno_id)}${esc(primeiro(x.operador))} volta a produzir</button>`).join('')}${q.s ? `<button class="bt primario grande t${q.s.turno_id}" data-ac="fecha">${letra(q.s.turno_id)}Continuar com ${esc(primeiro(q.s.operador))}</button>` : '<button class="bt grande" data-ac="inicio">Voltar ao início</button>'}`}</div>`, { trava: true }); },
     maquina(m) {
       /* duas páginas: a do turno de agora e a de todos os turnos de hoje, um embaixo do outro. pg: qual está à vista */
-      const V = window.Terminal.vivo, q = le(m.id), d = V.dia(q), ts = V.turnos(q, d), c = V.deAgora(q, d, ts), duas = !c.so && ts.length > 1; /* a hora aberta é de outro turno (veio do aviso, do Corrigir, ou o turno virou): ela está na página de todos */ if (duas && !m.pg && m.casa) { const x = achaHora(q, m.casa); if (x && x.p.turno !== c.id) m.pg = 1; }
-      const todos = duas && !!m.pg, dele = f => todos || c.so || c.l.some(x => f.t < x.f && (f.t >= x.i || f.f > x.i)), s = todos ? null : q.quem, o = s && ordem(s.op);
+      const V = window.Terminal.vivo, q = le(m.id), d = V.dia(q), ts = V.turnos(q, d), c = V.deAgora(q, d, ts), duas = !c.so && ts.length > 1; /* a hora aberta é de outra pessoa (veio do aviso, do Corrigir, ou trocou quem está nela): ela está na página de todos */ if (duas && !m.pg && m.casa) { const x = achaHora(q, m.casa); if (x && !daLinha(c, x)) m.pg = 1; }
+      const todos = duas && !!m.pg, dele = f => todos || c.so || (c.m || c.l).some(x => f.t < x.f && (f.t >= x.i || f.f > x.i)), s = todos ? null : q.quem, o = s && ordem(s.op);
       const resp = U.tela === 'responsavel', hoje = R.comecoDoDia(q.t), fatos = q.e.chamados.filter(c => c.status !== 'pendente' && c.resolvido_em && R.ms(c.criado_em) >= hoje).map(c => ({ t: R.ms(c.criado_em), i: 'sino', tx: c.motivo, d: `resolvido em ${dur(R.ms(c.resolvido_em) - R.ms(c.criado_em))}${c.responsavel_resolveu ? `, por ${nomeCurto(c.responsavel_resolveu)}` : ''}` })).concat(q.e.manutencoes_maquina.filter(m => m.finalizado_em && R.ms(m.iniciado_em) >= hoje).map(m => ({ t: R.ms(m.iniciado_em), f: R.ms(m.finalizado_em), i: 'chave', tx: m.motivo, d: `${dur(R.ms(m.finalizado_em) - R.ms(m.iniciado_em))} em manutenção` }))).concat(q.e.paradas_maquina.filter(p => p.finalizado_em && R.ms(p.iniciado_em) >= hoje && R.ms(p.finalizado_em) - R.ms(p.iniciado_em) >= MIN).map(p => ({ t: R.ms(p.iniciado_em), f: R.ms(p.finalizado_em), i: 'pausa', tx: R.motivoDe(p), d: `${dur(R.ms(p.finalizado_em) - R.ms(p.iniciado_em))} em pausa, com ${primeiro(p.operador)}` }))).filter(dele).sort((a, b) => a.t - b.t);
       const recado = (q.chamado ? `<p class="nota atencao">${ic('sino')}<span><b>${esc(q.chamado.motivo)}</b>${q.chamado.detalhe ? '. ' + esc(q.chamado.detalhe) : ''}. Aberto às ${hm(R.ms(q.chamado.criado_em))}.</span><button class="bt" data-ac="${resp ? 'resolver' : 'resolve'}" data-id="${q.chamado.id}" data-maq="${q.id}">${resp ? 'Resolver' : 'Resolvido'}</button></p>` : '') + (q.conserto ? `<p class="nota atencao">${ic('chave')}<span><b>${esc(q.conserto.motivo)}</b>. Parada desde ${hm(R.ms(q.conserto.iniciado_em))}.</span>${resp ? `<button class="bt" data-ac="mnt-fim" data-id="${q.id}">Máquina voltou</button>` : ''}</p>` : '') + (q.parada && resp ? `<p class="nota atencao">${ic('pausa')}<span><b>${esc(R.motivoDe(q.parada))}</b>. Em pausa desde ${hm(R.ms(q.parada.iniciado_em))}.</span><button class="bt" data-ac="pausa-fim" data-id="${q.id}">Máquina voltou</button></p>` : '');
       const mapa = U.tela === 'admin' ? `<button class="bt grande" data-ac="ver-mapa" data-id="${esc(q.nome)}">${ic('quadros')}Ver no mapa de calor</button>` : '';
@@ -1896,30 +1916,25 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     ligar() { return janela('Ligar na planilha', formLigar()); },
     recusado(m) { return janela('Não foi gravado', `<p class="nota atencao">${ic('alerta')}<span>${esc(m.tx)}</span></p><p class="sub">Outra pessoa mexeu nesta injetora antes${U.tela === 'inicial' ? ', em outro aparelho.' : '. A tela já mostra como ela está agora.'}</p><button class="bt primario grande" data-ac="fecha">Entendi</button>`); }
   };
-  /* de onde começa a próxima contagem, dito de um jeito que ninguém some de novo o que já contou */
-  function desdeQuando(q) {
-    const s = q.s, k = s.trechos[s.trechos.length - 1], ult = q.e.apontamentos_hora.filter(a => a.sessao_id === s.id && R.ms(a.registrado_em) > k.i).pop(), cx = q.e.historico_caixas.some(c => c.sessao_id === s.id && R.ms(c.fechado_em) > (ult ? R.ms(ult.registrado_em) : k.i)), h = `<b>${hmd(ult ? R.ms(ult.registrado_em) : k.i)}</b>`;
-    return `<p class="nota desde">${ic('relogio')}<span>${!ult ? `Conte desde as ${h}, quando ${esc(primeiro(s.operador))} pegou a máquina.` : ult.tipo === 'caixa' ? `Conte só depois das ${h}. As injetadas da caixa que fechou já estão contadas.` : `Conte só depois das ${h}, do último apontamento.`}${cx ? ' O que já foi para a caixa também conta aqui.' : ''}</span></p>`;
-  }
-  /* o total conta desde que a pessoa começou, em qualquer janela que pede o total: caixa, refeição, troca e fim do turno */
-  function desdeTudo(q) {
-    const s = q.s; return `<p class="nota desde">${ic('relogio')}<span>Conte <b>tudo o que ${esc(primeiro(s.operador))} fez</b> desde as <b>${hmd(s.trechos[0].i)}</b>${q.tot.caixas ? ', com o que já foi para a caixa' : ''}${s.trechos.length > 1 ? `, antes e depois ${esc(oA(nomeRef(s), 'do', 'da'))}` : ''}.</span></p>`;
+  /* a pergunta é a mesma no hora a hora, no almoço, na troca e no fim do turno: só o que fez depois da última vez que contou */
+  const deAte = (q, m) => { const f = fimEm(q, m || {}); return `das ${hmd(R.contaDesde(q.e, q.s))} até ${f ? `as ${hmd(f)}` : 'agora'}`; };
+  function desdeQuando(q, m) {
+    const s = q.s, tr = R.emenda(s.trechos), k = tr[tr.length - 1], ult = q.e.apontamentos_hora.filter(a => a.sessao_id === s.id && R.ms(a.registrado_em) > k.i).pop(), cx = q.e.historico_caixas.some(c => c.sessao_id === s.id && R.ms(c.fechado_em) > R.contaDesde(q.e, s));
+    return `<h3 class="perg">Quantas injetadas ${deAte(q, m)}?</h3><p class="nota desde">${ic('relogio')}<span>${!ult ? `É desde que ${esc(primeiro(s.operador))} ${tr.length > 1 ? 'voltou para a' : 'pegou a'} máquina.` : ult.tipo === 'caixa' ? 'As injetadas da caixa que fechou já estão contadas.' : '<b>Só o que fez depois da última contagem.</b> O que já contou não entra de novo.'}${cx ? ' O que já foi para a caixa também conta aqui.' : ''}</span></p>`;
   }
   /* no fim do turno, hora a hora e caixas têm que fechar uma com a outra */
   function foraDeCaixa(f) {
     const n = f.fora == null ? 0 : f.fora + f.inj - f.inj0; if (n < 0) return `<p class="nota atencao">${ic('alerta')}<span><b>As caixas têm ${plural(-n, 'injetada', 'injetadas')} a mais que o hora a hora.</b> Confira o total em Injetadas no turno.</span></p>`; if (!n) return ''; const q = le(U.maq), col = q.pausadas.find(p => !faltaEncerrar(p, q.t));
     return f.caixa === 'aberta' && col ? `<p class="nota">${ic('caixa')}<span><b>${plural(n, 'injetada fica', 'injetadas ficam')}</b> na caixa aberta para ${esc(primeiro(col.operador))}.</span></p>` : `<p class="nota atencao">${ic('alerta')}<span><b>${plural(n, 'injetada', 'injetadas')} sem caixa.</b> Falta fechar uma, ou contou duas vezes? Se contou a mais, corrija em Injetadas no turno.</span></p>`;
   }
-  /* ---------- a pessoa digita o total ----------
-     Na caixa, na refeição, na troca e no fim do turno ela conta tudo o que fez, e não só o que falta lançar. O que entra agora é esse total menos o que já estava lançado: ninguém
-     precisa fazer a conta nem lembrar do hora a hora. Se o número não bate com o que já tem, a tela pergunta o que ele é. Nada é recusado por parecer demais: ela confere e confirma */
-  const TOTAL = ['caixa', 'pausar', 'trocar', 'fim'], demais = (q, n, ate) => { const s = q.s, meta = R.metaAte(q.e, s, ate); return s.meta_hora > 0 && n - meta >= 10 && n >= meta * 1.5; };
+  /* ---------- a contagem ----------
+     O número digitado é o que fica gravado e o que aparece no quadradinho: nada é somado nem descontado. Vale para o hora a hora, o almoço, a troca e o fim do turno. Quem digitou o total
+     do turno passa do que cabe no tempo, e o total menos o que já tem cabe: aí a tela pergunta qual dos dois ele é. Nada é recusado por parecer demais: a pessoa confere e confirma */
+  const demais = (q, n, ate) => { const s = q.s, meta = R.metaAte(q.e, s, ate); return s.meta_hora > 0 && n - meta >= 10 && n >= meta * 1.5; };
   function soma(q, m) {
-    const s = q.s, ab = R.caixaAberta(q.e, s.op, s.id), t = q.tot, ja = t.injetadas, jaRef = t.refugo, n = m.n, de = R.contaDesde(q.e, s), ate = fimEm(q, m) || q.t, op = [];
-    if (n != null && n < ja) { op.push('novas'); if (t.caixas && ab.minhas >= 0 && ab.minhas < ja && n >= ab.minhas) op.push('caixa'); op.push('tirar'); }
-    const como = op.includes(m.como) ? m.como : op.length ? '' : 'total', novas = n == null || !como ? 0 : { total: n - ja, tirar: n - ja, novas: n, caixa: n - ab.minhas }[como], r = m.r, b = como === 'novas' ? 0 : como === 'caixa' ? ab.minhasRef : jaRef;
-    const refNovas = r == null ? 0 : r >= b ? r - b : r, tot = n == null ? ja : ja + novas, refTot = jaRef + refNovas, pecas = t.pecas + novas * s.cavidades;
-    return { n, ja, op, como, novas, refNovas, tot, refTot, pecas, boas: Math.max(0, pecas - refTot), de, ate, minhas: ab.minhas, demais: demais(q, novas, ate), nada: !novas && como === 'total' && R.metaAte(q.e, s, ate) >= 3 };
+    const s = q.s, t = q.tot, T = t.injetadas, n = m.n || 0, r = m.r || 0, ate = fimEm(q, m) || q.t, x = n - T, pode = { turno: T > 0 && x >= 0, hora: true }, duvida = pode.turno && demais(q, n, ate) && !demais(q, x, ate), como = m.como && pode[m.como] ? m.como : duvida ? '' : 'hora';
+    const novas = como === 'turno' ? x : como ? n : 0, ref = como === 'turno' && r >= t.refugo ? r - t.refugo : r;
+    return { n, op: duvida ? ['turno', 'hora'] : [], como, novas, ref, doTurno: T, tot: T + novas, refTot: t.refugo + ref, pecas: t.pecas + novas * s.cavidades, de: R.contaDesde(q.e, s), ate, demais: como === 'hora' && demais(q, novas, ate), /* nenhuma injetada só chama a atenção se a máquina rodou */ nada: !novas && !!como && s.meta_hora * R.tempoRodando(q.e, s, R.contaDesde(q.e, s), ate) / R.HORA >= 3 };
   }
   /* A caixa é só a caixa: o que tem nela vai para a etiqueta, e a produção é a do hora a hora. O hora a hora só ajuda a desconfiar do número: se ele não cabe no que foi feito desde a
      última caixa e cabe no turno inteiro, a tela pergunta qual dos dois ele é, sem deixar nada marcado.
@@ -1929,23 +1944,18 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const como = m.como && pode[m.como] ? m.como : duvida ? '' : 'cx', tot = como === 'turno' ? x : n || 0, r = m.r || 0, ref = como === 'turno' && r >= tRef ? r - tRef + ab.minhasRef : r, pecas = tot * s.cavidades;
     return { cx: true, n, op: duvida ? ['cx', 'turno'] : [], como, tot, refTot: ref, pecas, boas: Math.max(0, pecas - ref), foram, x };
   }
-  /* no hora a hora digita-se só o que fez depois da última contagem. Quem digitou o total do turno passa do que cabe no tempo, e o total menos o que já tem cabe: a tela pergunta */
-  function somaHora(q, m) {
-    const T = q.tot.injetadas, n = m.inj, x = n - T, pode = { turno: T > 0 && x >= 0, hora: true }, duvida = pode.turno && demais(q, n, q.t) && !demais(q, x, q.t), como = m.como && pode[m.como] ? m.como : duvida ? '' : 'hora';
-    return { n, op: duvida ? ['turno', 'hora'] : [], como, novas: como === 'turno' ? x : n, doTurno: T, de: R.contaDesde(q.e, q.s), ate: q.t, demais: como !== 'turno' };
-  }
   const OPCOES = {
-    cx: x => [`Sim, ${int(x.n)} só nesta caixa`, ''], turno: x => (x.cx ? ['Não, é o total do turno', `nesta caixa ficam ${int(x.x)}`] : ['É o total do turno', `depois das ${hmd(x.de)} foram ${int(x.n - x.doTurno)}`]), hora: x => [`Foram ${int(x.n)} depois das ${hmd(x.de)}`, `o turno fica com ${int(x.doTurno + x.n)}`],
-    novas: x => [`São ${int(x.n)} a mais`, `o turno fica com ${int(x.ja + x.n)}`], tirar: x => [`O total é ${int(x.n)} mesmo`, `tirar ${int(x.ja - x.n)} que lancei a mais`], caixa: x => ['Contei desde a última caixa', `o turno fica com ${int(x.ja + x.n - x.minhas)}`]
+    cx: x => [`Sim, ${int(x.n)} só nesta caixa`, ''], turno: x => (x.cx ? ['Não, é o total do turno', `nesta caixa ficam ${int(x.x)}`] : ['É o total do turno', `depois das ${hmd(x.de)} foram ${int(x.n - x.doTurno)}`]), hora: x => [`Foram ${int(x.n)} depois das ${hmd(x.de)}`, `o turno fica com ${int(x.doTurno + x.n)}`]
   };
   /* o que vai ser gravado, em letra grande, antes de gravar */
   function confirma(q, m, x, tit, ac, sim) {
-    const hora = m.tipo === 'hora', nome = esc(primeiro(q.s.operador)), n = hora ? x.novas : x.tot, das = `das ${hmd(x.de)} às ${hmd(x.ate)}`, l = (a, v) => `<div><dt>${a}</dt><dd>${v}</dd></div>`, falta = x.op.length && !x.como;
-    const fato = x.cx ? '' : hora ? `Feitas ${das}, em ${dur(x.ate - x.de)}.` : falta ? '' : x.novas > 0 ? `${x.novas === 1 ? 'Entra agora <b>1 injetada nova</b>, feita' : `Entram agora <b>${int(x.novas)} injetadas novas</b>, feitas`} ${das}, em ${dur(x.ate - x.de)}.` : x.novas < 0 ? `Saem <b>${int(-x.novas)}</b> que tinham sido lançadas a mais.` : `Nenhuma injetada nova desde as ${hmd(x.de)}.`;
-    const perg = x.cx ? `Você digitou ${int(x.n)}. Tem tudo isso nesta caixa?` : hora ? `Você digitou ${int(x.n)}. O que é esse número?` : `Já havia ${int(x.ja)} no turno, e você digitou ${int(x.n)}. O que são essas ${int(x.n)}?`;
+    /* longe: o número não cabe no tempo. Ela pode confirmar, mas o botão laranja, que se aperta sem ler, é o de corrigir */
+    const hora = m.tipo === 'hora', nome = esc(primeiro(q.s.operador)), n = x.cx ? x.tot : x.novas, das = `das ${hmd(x.de)} às ${hmd(x.ate)}`, l = (a, v) => `<div><dt>${a}</dt><dd>${v}</dd></div>`, falta = x.op.length && !x.como, longe = !x.cx && !falta && (x.demais || x.nada), meta = x.cx ? 0 : Math.round(R.metaAte(q.e, q.s, x.ate));
+    const fato = x.cx || falta ? '' : longe ? `São <b>${dur(x.ate - x.de)}</b> de máquina, e nesse tempo a meta é <b>${int(meta)}</b>. Confira o número.` : `Em ${dur(x.ate - x.de)} de máquina.`, perg = `Você digitou ${int(x.n)}. ${x.cx ? 'Tem tudo isso nesta caixa?' : 'O que é esse número?'}`;
+    const segue = `<button class="bt ${longe ? '' : 'primario '}grande" data-ac="${ac}" ${falta ? 'disabled' : ''}>${longe ? `Está certo, ${n === 1 ? 'foi 1' : n ? `foram ${int(n)}` : 'não fez nenhuma'}` : sim}</button>`, volta = `<button class="bt ${longe ? 'primario ' : ''}grande" data-ac="corrigir">${ic('lapis')}Corrigir${longe ? ' o número' : ''}</button>`;
     return janela(tit, `${x.op.length ? `<h3>${perg}</h3><div class="escolhas uma">${x.op.map(k => { const [a, b] = OPCOES[k](x); return `<button class="escolha${x.como === k ? ' sel' : ''}" data-ac="como" data-id="${k}">${a}${b ? `<span>${b}</span>` : ''}</button>`; }).join('')}</div>` : ''}
-      ${falta ? '' : `<div class="cf"><b>${int(n)}</b><span>${n === 1 ? 'injetada' : 'injetadas'} ${hora ? `de ${nome}` : x.cx ? `na caixa ${numCaixa(q.e)}` : `de ${nome} no turno`}</span></div><dl class="soma">${l('Refugo', plural(hora ? m.ref : x.refTot, 'peça', 'peças'))}${x.cx ? l('Peças boas na etiqueta', int(x.boas)) : ''}${m.tipo === 'pausar' || m.tipo === 'trocar' ? l('Borracha que sobrou', kg(sobrou(q, m) || 0)) : ''}</dl>${fato ? `<p class="nota${x.demais || x.nada ? ' atencao' : ''}">${ic('relogio')}<span>${fato}</span></p>` : ''}`}${erro(m)}
-      <div class="col"><button class="bt primario grande" data-ac="${ac}" ${falta ? 'disabled' : ''}>${sim}</button><button class="bt grande" data-ac="corrigir">${ic('lapis')}Corrigir</button></div>`, { trava: m.cobrado, classe: `${hora ? 'alerta ' : ''}t${q.s.turno_id}` });
+      ${falta ? '' : `<div class="cf${longe ? ' longe' : ''}"><b>${int(n)}</b><span>${n === 1 ? 'injetada' : 'injetadas'} ${x.cx ? `na caixa ${numCaixa(q.e)}` : `de ${nome}, ${das}`}</span></div>${fato ? `<p class="nota${longe ? ' atencao' : ''}">${ic(longe ? 'alerta' : 'relogio')}<span>${fato}</span></p>` : ''}<dl class="soma">${l('Refugo', plural(x.cx ? x.refTot : x.ref, 'peça', 'peças'))}${x.cx ? l('Peças boas na etiqueta', int(x.boas)) : ''}${x.cx || hora ? '' : l('Total no turno', plural(x.tot, 'injetada', 'injetadas'))}${m.tipo === 'pausar' || m.tipo === 'trocar' ? l('Borracha que sobrou', kg(sobrou(q, m) || 0)) : ''}</dl>`}${erro(m)}
+      <div class="col">${longe ? volta + segue : segue + volta}</div>`, { trava: m.cobrado, classe: `${hora ? 'alerta ' : ''}t${q.s.turno_id}` });
   }
   const numCaixa = R.proximaCaixa;
   const erro = m => (m.erro ? `<p class="erro" role="alert">${esc(m.erro)}</p>` : '');
@@ -1953,7 +1963,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const nome = esc(primeiro(q.s.operador)), fim = R.corta(q.e, q.s, q.t, R.fimDoTurno(q.s)), conta = m.tipo === 'fim' ? null : R.sobraPelaConta(q.e, q.s, fimEm(q, m) || q.t, soma(q, m).novas, pesoPeca(ordem(q.s.op))), ate = passou(q.s, q.t) > 10 ? `<h3>Até que horas ${nome} produziu?</h3><div class="escolhas">${[['turno', `Até ${hmd(fim)}`, fim > R.fimDoTurno(q.s) ? 'último apontamento' : `fim do ${turnoDe(q.s).nome}`], ['agora', 'Até agora', 'fez hora extra']].map(([k, a, b]) => `<button class="escolha${m.ate === k ? ' sel' : ''}" data-ac="ate" data-id="${k}">${a}<span>${b}</span></button>`).join('')}</div>` : '';
     const quilos = m.kg != null ? kg(m.kg) + (m.tipo === 'fim' ? '' : '<small>pesado</small>') : conta == null ? '<em>pesar</em>' : `${kg(conta)}<small>pela contagem</small>`;
     const dica = m.tipo === 'fim' ? 'Pese o que ficou. É aqui que a conta da borracha se acerta.' : conta == null ? 'Pese o que ficou: é com isso que a outra pessoa começa.' : m.kg != null ? 'Vale o que você pesou.' : conta <= 0 ? 'A conta deu zero. Se ainda tem borracha, alguém colocou e não lançou: toque e informe quanto tem.' : 'Não precisa pesar, sai da contagem. Se você pesou, toque e corrija.';
-    return janela(tit, `${desdeTudo(q)}${ate}<div class="par">${campoG('inj', 'Total de injetadas', m.n, 'verde')}${campoG('ref', 'Total de refugo', m.r, 'vermelho')}</div>${campoG('kg', 'Borracha que sobrou na máquina', quilos, 'azul')}<p class="dica">${dica}${sub ? ' ' + sub : ''}</p>${erro(m)}<div class="col">${bts}</div>`, { classe: 't' + q.s.turno_id });
+    return janela(tit, `${desdeQuando(q, m)}${ate}<div class="par">${campoG('inj', 'Injetadas', m.n, 'verde')}${campoG('ref', 'Refugo', int(m.r || 0), 'vermelho')}</div>${campoG('kg', 'Borracha que sobrou na máquina', quilos, 'azul')}<p class="dica">${dica}${sub ? ' ' + sub : ''}</p>${erro(m)}<div class="col">${bts}</div>`, { classe: 't' + q.s.turno_id });
   }
   /* ---------- etiqueta da caixa ----------
      Igual à que a fábrica já usa, de 100 x 70 mm: cada campo no mesmo lugar, e o QR com os mesmos dados, na mesma ordem, separados por "=":
@@ -1994,8 +2004,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (U.tela === 'confirmar' && !m) return { kg: () => num('Borracha na máquina', grava(c, 'kg'), { dec: 1, un: 'kg' }), lote: () => abreTec(Object.assign({ tit: 'Lote da borracha' }, loteMP(c, pre(U.ordem.materia_prima)))), arame: () => num('Lote do arame', v => { c.arame = v; }, { txt: 1 }) }[campo]();
     if (campo.startsWith('enc-')) { const k = campo.slice(4), n = { inj: 'Injetadas no turno', ref: 'Refugo no turno', cav: 'Cavidades', usado: 'Borracha usada', sobra: 'Borracha que sobrou', arame: 'Refugo de arame' }[k]; return num(n, v => { f[k] = v; if (k === 'inj' || k === 'cav') f.pecas = f.inj * f.cav; if (k === 'ref' && v > 0 && f.motref === 'Sem Refugo') f.motref = ''; if (k === 'ref' && !v) f.motref = 'Sem Refugo'; }, k === 'usado' || k === 'sobra' ? { dec: 1, un: 'kg' } : {}); }
     if (!m) return; const q = le(U.maq);
-    const tudo = TOTAL.includes(m.tipo), cx = m.tipo === 'caixa', poe = k => v => { m[k] = v; m.como = ''; m.erro = ''; };
-    return { inj: () => (tudo ? num(cx ? 'Quantas injetadas contém na caixa?' : 'Total de injetadas no turno', poe('n')) : num('Injetadas', poe('inj'))), ref: () => (tudo ? num(cx ? 'Refugo na caixa, em peças' : 'Total de refugo no turno, em peças', poe('r')) : num('Refugo, em peças', poe('ref'))), kg: () => num('Borracha que sobrou', grava(m, 'kg'), { dec: 1, un: 'kg' }), lote: () => abreTec(Object.assign({ tit: 'Lote da borracha' }, loteMP(m, pre(q.s.material)))), arame: () => num('Lote do arame', v => { m.arame = v; }, { txt: 1 }) }[campo]();
+    const cx = m.tipo === 'caixa', casa = m.tipo === 'casa', poe = k => v => { m[k] = v; m.como = ''; m.erro = ''; };
+    return { inj: () => num(cx ? 'Quantas injetadas contém na caixa?' : casa ? 'Injetadas' : `Injetadas ${deAte(q, m)}`, poe(casa ? 'inj' : 'n')), ref: () => num(cx ? 'Refugo na caixa, em peças' : 'Refugo, em peças', poe(casa ? 'ref' : 'r')), kg: () => num('Borracha que sobrou', grava(m, 'kg'), { dec: 1, un: 'kg' }), lote: () => abreTec(Object.assign({ tit: 'Lote da borracha' }, loteMP(m, pre(q.s.material)))), arame: () => num('Lote do arame', v => { m.arame = v; }, { txt: 1 }) }[campo]();
   }
 
   /* ---------- o que cada toque faz ---------- */
@@ -2004,6 +2014,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   /* o teclado que mora na tela da coleta sai quando uma janela abre por cima: com os dois, a janela ficava inerte junto com a tela e nada mais respondia */
   const abre = (tipo, d) => { if (U.tec && U.tec.dentro) U.tec = null; U.m = Object.assign({ tipo }, d); desenha(); };
   const nova = d => Object.assign({ inj: 0, ref: 0, n: null, r: null, como: '', kg: null, obs: '', erro: '' }, d);
+  const novaFim = d => nova(Object.assign({ n: recem(le(U.maq)) }, d));
   /* responsável, Admin e Ao vivo abrem a tela do operador de visita: o aparelho não vira o tablet da injetora, a hora não é cobrada, e a seta volta para onde a pessoa estava */
   const PAINEL = ['responsavel', 'admin', 'aovivo'], olhando = () => (PAINEL.includes(U.tela) ? { de: U.tela, hist: hist.slice() } : null);
   /* a produção que o aparelho segue passa a ser a desta injetora. Sem esquecer a de antes, ele achava que ela tinha mudado de injetora e voltava sozinho para a tela do outro tablet */
@@ -2015,9 +2026,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   function pesada(q, m) { if (m.n == null || sobrou(q, m) != null) return true; m.erro = 'Pese a borracha que sobrou na máquina.'; m.conf = false; desenha(); return false; }
   /* antes de gravar um total, a pessoa vê o que vai entrar e confirma. No hora a hora e no fim do turno, só quando o número foge do comum */
   function conferiu(q, m, sempre) {
-    const diz = tx => { m.erro = tx; m.conf = false; desenha(); return false; }, sh = semHora(q, m); if (sh) return diz(sh); if (m.n == null) return diz('Digite o total de injetadas.'); const x = soma(q, m);
-    if (!(x.op.length && !x.como) && x.refTot > x.pecas) return diz(`Refugo maior que a produção: são ${plural(x.pecas, 'peça', 'peças')} ao todo.`); if (!m.conf && (sempre || x.op.length || x.demais || x.nada)) { m.conf = true; m.como = x.como; m.erro = ''; desenha(); return false; } if (x.op.length && !x.como) return false; m.inj = x.novas; m.ref = x.refNovas; return true;
+    const diz = tx => { m.erro = tx; m.conf = false; desenha(); return false; }, sh = semHora(q, m); if (sh) return diz(sh); if (m.n == null) return diz(DIGITE); const x = soma(q, m);
+    if (x.como && x.refTot > x.pecas) return diz(`Refugo maior que a produção: são ${plural(x.pecas, 'peça', 'peças')} ao todo.`); if (!m.conf && (sempre || x.op.length || x.demais || x.nada)) { m.conf = true; m.como = x.op.length ? '' : x.como; m.erro = ''; desenha(); return false; } if (!x.como) return false; m.inj = x.novas; m.ref = x.ref; return true;
   }
+  const DIGITE = 'Digite quantas injetadas fez. Se não fez nenhuma, digite 0.', /* contou agora há pouco e já vai parar: o que falta contar é quase sempre nada */ recem = q => (q.s && q.t - R.contaDesde(q.e, q.s) < 3 * MIN ? 0 : null);
   function conferiuCaixa(q, m, x) {
     const diz = tx => { m.erro = tx; m.conf = false; desenha(); return false; }; if (!(m.n > 0)) return diz('Digite quantas injetadas a caixa contém.'); if (x.como && x.refTot > x.pecas) return diz(`Refugo maior que a caixa: são ${plural(x.pecas, 'peça', 'peças')}.`);
     if (!m.conf) { m.conf = true; m.como = x.como; m.erro = ''; desenha(); return false; } return !!x.como;
@@ -2037,7 +2049,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const sh = semHora(q, m); if (sh) { m.erro = sh; desenha(); return false; }
     const base = pesoPeca(ordem(q.s.op)), pesou = m.kg != null, sob = pesou ? m.kg : R.sobraPelaConta(q.e, q.s, fimEm(q, m) || q.t, m.inj, base); if (sob == null) { m.erro = 'Pese a borracha que sobrou na máquina.'; desenha(); return false; }
     m.sob = sob;
-    const r = await B.rpc('pausar_producao', { maquina: q.nome, sessao: q.s.id, injetadas: m.inj, refugo: m.ref, tirar: m.inj < 0 || undefined, kg_sobra: sob, pesou, fim_em: fimEm(q, m) ? R.iso(fimEm(q, m)) : undefined, kg_peca: base }); if (r.error) { m.erro = r.error.message; desenha(); return false; } return true;
+    const r = await B.rpc('pausar_producao', { maquina: q.nome, sessao: q.s.id, injetadas: m.inj, refugo: m.ref, kg_sobra: sob, pesou, fim_em: fimEm(q, m) ? R.iso(fimEm(q, m)) : undefined, kg_peca: base }); if (r.error) { m.erro = r.error.message; desenha(); return false; } return true;
   }
   async function volta(id, sid) { adota([sid]); const e = B.visao(id), s = R.sessao(e, sid), sob = R.sobraNaMaquina(e), lote = ultimoLote(e); const r = await B.rpc('retomar_producao', { maquina: e.maquina, sessao: sid, kg: sob || 0, pesou: false, lote_mp: lote.mp, lote_arame: lote.ar }); if (avisa(r)) return false; toast(`${primeiro(s.operador)} voltou a produzir na ${e.maquina}.`); return true; }
   function ultimoLote(e) { const l = e.producoes_ativas.map(p => ({ t: p.trechos[p.trechos.length - 1].f || Infinity, mp: p.lote_mp, ar: p.lote_arame })).concat(e.historico_turnos.map(h => ({ t: R.ms(h.finalizado_em), mp: h.lote_mp, ar: h.lote_arame }))).sort((a, b) => a.t - b.t).pop(); return l || {}; }
@@ -2072,21 +2084,21 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       const r = await B.rpc('iniciar_producao', { maquina: B.maquinas().find(m => m.id === c.maq).nome, op_id: o.id, op: o.op, peca: o.peca, material: o.materia_prima, cavidades: c.cav, meta_hora: o.meta_hora, operador_id: p.id, operador: p.nome, turno_id: tu.id, turno: tu.nome, lote_mp: c.lote, lote_arame: c.arame, kg: c.kg, pesou: !c.de || c.kg !== c.deixou, recebeu_de: c.de || null });
       if (avisa(r)) return; const de = c.de; abreMaquina(c.maq); lembraEncerrar(); toast(de ? `Agora é a produção de ${primeiro(p.nome)}. A de ${primeiro(de)} ficou guardada.` : 'Produção iniciada.');
     },
-    hora: () => abre('hora', nova()), 'passou-fim': () => { paraAlarme(); abre('fim', nova({ caixaOk: false })); }, 'passou-segue': () => abre('hora', nova({ cobrado: true })),
+    hora: () => abre('hora', nova()), 'passou-fim': () => { paraAlarme(); abre('fim', novaFim({ caixaOk: false })); }, 'passou-segue': () => abre('hora', nova({ cobrado: true })),
     'hora-voltou': b => { U.m.voltou = b.dataset.id; U.m.erro = ''; desenha(); },
-    async 'hora-ok'() { const m = U.m, q = le(U.maq), x = somaHora(q, m); if (q.parada && !m.voltou) { m.erro = 'Diga se a máquina já voltou.'; return desenha(); } if (!m.conf && demais(q, m.inj, q.t)) { m.conf = true; m.como = x.op.length ? '' : 'hora'; m.erro = ''; return desenha(); } if (!x.como) return; if (m.voltou === 'sim' && !(await acabaPausa(q))) return; const sid = q.s.id, r = await B.rpc('apontar', { maquina: q.nome, sessao: q.s.id, injetadas: x.novas, refugo: m.ref, motivo: m.obs.trim() }); if (r.error) { m.erro = r.error.message; m.conf = false; return desenha(); } paraAlarme(); const e = B.visao(U.maq), z = R.sessao(e, sid), k = z && R.casas(e, sid, z.trechos, INTERVALO()), c = k && k.feitas.slice(-1)[0]; /* contou no meio da hora: ela ainda não fechou, então não tem resultado */ if (!c || k.aberta) { U.m = null; if (k && k.aberta) toast(`${plural(x.novas, 'injetada anotada', 'injetadas anotadas')}. ${x.novas === 1 ? 'Entra' : 'Entram'} na hora que fecha às ${hm(q.t + faltaHora(q))}.`, 6000); return desenha(); } abre('resultado', { inj: c.injetadas, novas: x.novas, ms: c.duracao_ms, meta: c.meta_hora * c.duracao_ms / R.HORA, p: X.pctDe(c) }); },
-    trocar: b => { const q = le(U.maq), para = b.dataset.para || null; if (para && !q.s) return AC.retomar(b); abre('trocar', nova({ passo: para ? 'conta' : 'quem', para, novo: null, turno: turnoSugerido(q.t, (q.s || q.quem).turno_id) })); },
+    async 'hora-ok'() { const m = U.m, q = le(U.maq), x = soma(q, m); if (m.n == null) { m.erro = DIGITE; return desenha(); } if (q.parada && !m.voltou) { m.erro = 'Diga se a máquina já voltou.'; return desenha(); } if (!m.conf && (x.op.length || x.demais || x.nada)) { m.conf = true; m.como = x.op.length ? '' : 'hora'; m.erro = ''; return desenha(); } if (!x.como) return; if (m.voltou === 'sim' && !(await acabaPausa(q))) return; const sid = q.s.id, r = await B.rpc('apontar', { maquina: q.nome, sessao: q.s.id, injetadas: x.novas, refugo: x.ref, motivo: m.obs.trim() }); if (r.error) { m.erro = r.error.message; m.conf = false; return desenha(); } paraAlarme(); const e = B.visao(U.maq), z = R.sessao(e, sid), k = z && R.casas(e, sid, z.trechos, INTERVALO()), c = k && k.feitas.slice(-1)[0]; /* contou no meio da hora: ela ainda não fechou, então não tem resultado */ if (!c || k.aberta) { U.m = null; if (k && k.aberta) toast(`${plural(x.novas, 'injetada anotada', 'injetadas anotadas')}. ${x.novas === 1 ? 'Entra' : 'Entram'} na hora que fecha às ${hm(q.t + faltaHora(q))}.`, 6000); return desenha(); } abre('resultado', { inj: c.injetadas, novas: x.novas, ms: c.duracao_ms, meta: c.meta_hora * c.duracao_ms / R.HORA, p: X.pctDe(c) }); },
+    trocar: b => { const q = le(U.maq), para = b.dataset.para || null; if (para && !q.s) return AC.retomar(b); abre('trocar', nova({ n: recem(q), passo: para ? 'conta' : 'quem', para, novo: null, turno: turnoSugerido(q.t, (q.s || q.quem).turno_id) })); },
     'troca-turno': b => { U.m.turno = Number(b.dataset.id); desenha(); },
     'troca-volta': b => { const q = le(U.maq); if (!q.s) return AC.retomar({ dataset: { para: b.dataset.id } }); Object.assign(U.m, { passo: 'conta', para: b.dataset.id, novo: null }); desenha(); },
     'troca-novo': b => { const q = le(U.maq), o = operadores().find(x => x.id === b.dataset.id); if (!q.s) { const u = q.quem, sob = u.borracha.filter(x => x.tipo === 'sobrou').pop(); return preparaNovo(o, u, sob ? sob.kg : 0); } Object.assign(U.m, { passo: 'conta', novo: o.id, para: null }); desenha(); },
     async 'troca-ok'() { const m = U.m, q = le(U.maq), sai = q.s, dest = m.para, novo = m.novo && operadores().find(o => o.id === m.novo); if (!pesada(q, m) || !conferiu(q, m, true) || !(await pausa(q, m))) return; const sobra = m.sob; U.m = null; if (dest) { await volta(U.maq, dest); desenha(true); lembraEncerrar(sai.id); } else preparaNovo(novo, sai, sobra); },
     borracha: () => abre('borracha', {}), ate: b => { U.m.ate = b.dataset.id; U.m.erro = ''; desenha(); }, falta: b => abre('falta', { id: b.dataset.id }),
-    'falta-enc': b => { const id = b.dataset.maq || U.maq, q = le(id), s = R.sessao(q.e, b.dataset.id), de = U.tela; if (!s) return toast('Esse turno já foi encerrado.'); U.visita = olhando() || U.visita; U.maq = id; /* a janela abre por cima do painel, sem passar pela tela do operador */ if (s.situacao === 'rodando') return abre('fim', nova({ caixaOk: false, de })); U.enc = Object.assign(fechamento(q, s, { inj: 0, ref: 0 }), { de }); vai('encerrar'); },
-    pausar: () => abre('pausar', nova()), async 'pausar-ok'() { const q = le(U.maq), m = U.m; if (pesada(q, m) && conferiu(q, m, true) && (await pausa(q, m))) { U.m = null; desenha(true); } }, como: b => { U.m.como = b.dataset.id; U.m.erro = ''; desenha(); }, corrigir: () => { U.m.conf = false; U.m.erro = ''; desenha(); },
+    'falta-enc': b => { const id = b.dataset.maq || U.maq, q = le(id), s = R.sessao(q.e, b.dataset.id), de = U.tela; if (!s) return toast('Esse turno já foi encerrado.'); U.visita = olhando() || U.visita; U.maq = id; /* a janela abre por cima do painel, sem passar pela tela do operador */ if (s.situacao === 'rodando') return abre('fim', novaFim({ caixaOk: false, de })); U.enc = Object.assign(fechamento(q, s, { inj: 0, ref: 0 }), { de }); vai('encerrar'); },
+    pausar: () => abre('pausar', nova({ n: recem(le(U.maq)) })), async 'pausar-ok'() { const q = le(U.maq), m = U.m; if (pesada(q, m) && conferiu(q, m, true) && (await pausa(q, m))) { U.m = null; desenha(true); } }, como: b => { U.m.como = b.dataset.id; U.m.erro = ''; desenha(); }, corrigir: () => { U.m.conf = false; U.m.erro = ''; desenha(); },
     async retomar(b) { const id = U.maq; U.m = null; await volta(id, b.dataset.para); if (U.tela !== 'producao') vai('producao', true); else desenha(true); },
-    encerrar: () => abre('fim', nova({ caixaOk: false })), 'fim-caixa': b => { if (b.dataset.id === 'nao') { const q = le(U.maq); return abre('caixa', novaCaixa(q, true)); } U.m.caixaOk = b.dataset.id; desenha(); }, 'fim-depois': () => abre('fim', nova({ caixaOk: 'sim' })),
+    encerrar: () => abre('fim', novaFim({ caixaOk: false })), 'fim-caixa': b => { if (b.dataset.id === 'nao') { const q = le(U.maq); return abre('caixa', novaCaixa(q, true)); } U.m.caixaOk = b.dataset.id; desenha(); }, 'fim-depois': () => abre('fim', novaFim({ caixaOk: 'sim' })),
     'fim-ok'() {
-      const m = U.m, q = le(U.maq), s = q.s, dentro = R.tetoBorracha(q.e, s); m.erro = semHora(q, m) || (m.n == null ? 'Digite o total de injetadas.' : m.kg == null ? 'Pese a borracha que sobrou na máquina.' : m.kg > dentro + 0.05 ? `Sobrou mais do que entrou (${kg(dentro)}). Confira o peso.` : ''); if (m.erro) { m.conf = false; return desenha(); } if (!conferiu(q, m)) return;
+      const m = U.m, q = le(U.maq), s = q.s, dentro = R.tetoBorracha(q.e, s); m.erro = semHora(q, m) || (m.n == null ? DIGITE : m.kg == null ? 'Pese a borracha que sobrou na máquina.' : m.kg > dentro + 0.05 ? `Sobrou mais do que entrou (${kg(dentro)}). Confira o peso.` : ''); if (m.erro) { m.conf = false; return desenha(); } if (!conferiu(q, m)) return;
       U.enc = Object.assign(fechamento(q, s, m, fimEm(q, m)), { de: m.de, fora: R.caixaAberta(q.e, s.op).inj + m.inj, inj0: q.tot.injetadas + m.inj, caixa: m.caixaOk }); vai('encerrar');
     },
     async 'enc-ok'() {
@@ -2096,6 +2108,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       U.maq = id; U.visita = v; const h = B.visao(id).historico_turnos.find(x => x.id === f.id); hist.length = 0; U.tela = PAINEL.includes(f.de) ? f.de : B.visao(U.maq).producoes_ativas.length ? 'producao' : U.visita ? U.visita.de : 'inicial'; U.enc = null; abre('resumo', { h }); desenha(true);
     },
     caixa: () => abre('caixa', novaCaixa(le(U.maq))),
+    etiquetas: () => { const na = U.tela === 'producao' ? U.maq : null, eu = daqui(), l = B.maquinas(); if (l.length) abre('etiquetas', { maq: na || (l.some(x => x.id === eu) ? eu : l[0].id), livre: !na }); }, 'etq-maq': b => { U.m.maq = b.dataset.id; desenha(); }, 'etq-volta': () => abre('etiquetas', U.m.lista),
+    etq: b => { const { maq, livre } = U.m, c = R.etiquetas(B.visao(maq)).find(x => x.id === b.dataset.id); if (c) abre('etiqueta', { cx: c.id, d: daCaixa(c), lista: { maq, livre } }); },
     async 'caixa-ok'() {
       const m = U.m, q = le(U.maq), s = q.s; const x = somaCaixa(q, m); if (!conferiuCaixa(q, m, x)) return;
       const r = await B.rpc('fechar_caixa', { maquina: q.nome, sessao: s.id, so: true, injetadas: x.tot, refugo: x.refTot, lote_mp: m.lote, lote_arame: m.arame }); if (r.error) { m.erro = r.error.message; m.conf = false; return desenha(); }
@@ -2316,29 +2330,50 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (est === 'fim') return R.fimDoTurno(q.quem); if (est !== 'roda') return q.desde; const i = q.s.trechos[q.s.trechos.length - 1].i;
     return Math.max(i, ...q.e.paradas_maquina.concat(q.e.manutencoes_maquina).map(p => (p.finalizado_em ? R.ms(p.finalizado_em) : 0)));
   }
-  /* ---------- os turnos de hoje nesta injetora ----------
-     Na ordem em que entram, cada um com os números, a barra e quem trabalhou, sem misturar com o do outro. O que ainda não começou vem marcado: aparece com a hora em que entra */
+  /* ---------- o tempo de uma pessoa ----------
+     Rodando, em pausa e em manutenção enquanto está na injetora. Entre sair e voltar ela está no almoço, do começo ao fim, mesmo que um colega tenha rodado a injetora no lugar dela. Encerrou e
+     começou de novo mais tarde: o meio não é de ninguém. Se já está em outra injetora, o almoço desta acabou quando ela começou lá */
+  function tempoDela(q, ps) {
+    const e = q.e, de = R.comecoDoDia(q.t), mnt = R.consertos(e, q.t), r = [], em = (l, m) => l.some(([a, b]) => m >= a && m < b), poe = (k, i, f) => { i = Math.max(i, de); if (f - i < 1000) return; const u = r[r.length - 1]; if (u && u.k === k && i - u.f < 1000) u.f = f; else r.push({ k, i, f }); };
+    for (const p of ps.slice().sort((a, b) => a.trechos[0][0] - b.trechos[0][0])) {
+      const s = R.sessao(e, p.id), par = R.paradasDe(e, { id: p.id }, q.t), tr = R.emenda(p.trechos.map(([i, f]) => ({ i, f }))), acaba = s ? R.fimDoTurno(s) : 0;
+      tr.forEach((x, k) => {
+        if (k) poe('almoco', tr[k - 1].f, x.i); const f = x.f != null ? x.f : q.t - acaba > 30 * MIN ? Math.max(acaba, x.i) : q.t, pts = [x.i, f].concat(...mnt, ...par).filter(v => v >= x.i && v <= f).sort((a, b) => a - b);
+        for (let n = 1; n < pts.length; n++) { const m = (pts[n - 1] + pts[n]) / 2; poe(em(mnt, m) ? 'manutencao' : em(par, m) ? 'pausa' : 'roda', pts[n - 1], pts[n]); }
+      });
+      if (s && s.situacao === 'pausada') { const saiu = R.ms(s.pausada_em), la = B.maquinas().filter(m => m.id !== q.id).flatMap(m => { const z = B.visao(m.id); return z.producoes_ativas.filter(y => y.operador_id === s.operador_id).flatMap(y => y.trechos.map(t => t.i)).concat(z.historico_turnos.filter(h => h.operador === s.operador).flatMap(h => (h.trechos || []).map(t => t[0]))); }).filter(t => t >= saiu); poe('almoco', saiu, Math.min(q.t, Math.max(saiu, acaba), ...la)); }
+    }
+    return r;
+  }
+  /* ---------- quem passou por esta injetora hoje ----------
+     Na ordem dos turnos, uma linha por pessoa, com os números e a barra só dela. Duas do mesmo turno, porque alguém trocou no meio, são duas linhas: nunca uma com o número da outra.
+     O turno que ainda não começou, ou em que ninguém produziu, tem uma linha só */
   function turnos(q, d) {
-    d = d || dia(q); const de = R.comecoDoDia(q.t), zero = R.diaDaMaquina(q.t), l = R.estadosDoDia(q.e, de, q.t, true), ult = l[l.length - 1];
-    const agora = q.quem && d.ps.some(p => p.id === q.quem.id) ? q.quem.turno_id : ult ? ult.o : null, entra = id => { const u = R.turnoPorId(id), x = u ? zero + u.entra * MIN : de; return x < de ? x + R.DIA : x; };
-    return [...new Set(R.TURNOS.map(u => u.id).concat(d.ps.map(p => p.turno)))].sort((a, b) => entra(a) - entra(b)).map(id => {
-      const ps = d.ps.filter(p => p.turno === id), t = soma(ps.map(p => p.c)), atual = id === agora, falta = !ps.length && !atual && entra(id) > q.t;
-      return { id, nome: (R.turnoPorId(id) || {}).nome || 'Turno', ps, t, pc: pct(t.inj, t.meta), l: falta ? [] : l.filter(x => x.o === id), atual, falta, entra: entra(id) };
+    d = d || dia(q); const de = R.comecoDoDia(q.t), zero = R.diaDaMaquina(q.t), l = R.estadosDoDia(q.e, de, q.t, true), ult = l[l.length - 1], chegou = p => p.trechos[0][0];
+    const nela = q.quem && d.ps.some(p => p.id === q.quem.id) ? q.quem.id : null, agora = nela ? q.quem.turno_id : ult ? ult.o : null, entra = id => { const u = R.turnoPorId(id), x = u ? zero + u.entra * MIN : de; return x < de ? x + R.DIA : x; };
+    return [...new Set(R.TURNOS.map(u => u.id).concat(d.ps.map(p => p.turno)))].sort((a, b) => entra(a) - entra(b)).flatMap(id => {
+      const dele = d.ps.filter(p => p.turno === id), nome = (R.turnoPorId(id) || {}).nome || 'Turno', falta = !dele.length && id !== agora && entra(id) > q.t, seg = falta ? [] : l.filter(x => x.o === id);
+      /* m: os pedaços do dia da injetora que são desta linha. l: o tempo da pessoa, mais o que a injetora ficou sem ninguém antes dela */
+      const linha = (ps, m, atual) => { const t = soma(ps.map(p => p.c)); return { id, nome, ps, t, pc: pct(t.inj, t.meta), m, l: ps.length ? tempoDela(q, ps).concat(m.filter(x => x.k === 'vazia')).sort((a, b) => a.i - b.i) : m, atual, falta, entra: entra(id) }; };
+      const gente = [...new Set(dele.slice().sort((a, b) => chegou(a) - chegou(b)).map(p => p.operador))].map(n => dele.filter(p => p.operador === n)); if (gente.length < 2) return [linha(dele, seg, id === agora)];
+      /* o tempo sem ninguém é de quem chegou depois dele, ou do último */
+      const de_ = x => { if (x.p) return gente.findIndex(ps => ps.some(p => p.id === x.p)); const k = gente.findIndex(ps => ps.some(p => p.trechos.some(([i]) => i >= x.i))); return k < 0 ? gente.length - 1 : k; }, ultimo = gente.findIndex(ps => ps.includes(dele.slice().sort((a, b) => d.fim(b) - d.fim(a))[0]));
+      return gente.map((ps, k) => linha(ps, seg.filter(x => de_(x) === k), id === agora && (nela ? ps.some(p => p.id === nela) : k === ultimo)));
     });
   }
-  /* a primeira página é a do turno de agora. Injetora que ninguém usou hoje tem só ela, com o dia inteiro da máquina */
+  /* a primeira página é a de quem está nela agora. Injetora que ninguém usou hoje tem só ela, com o dia inteiro da máquina */
   const deAgora = (q, d, ts) => (d.ps.length && ts.find(t => t.atual)) || { id: 'dia', so: true, ps: d.ps, t: d.t, pc: d.pc, l: R.estadosDoDia(q.e, R.comecoDoDia(q.t), q.t) };
   /* o turno de quem está nela. Se ele já acabou e ninguém encerrou, não é o de agora: é o que ficou aberto */
   const selo = q => (estado(q) === 'fim' ? '<em class="av">não encerrou</em>' : '<em>agora</em>');
   /* de quem são os números e o botão que passa: ele fica no mesmo lugar nas duas páginas e já diz qual vem */
-  const passador = (id, p, ts) => { const a = ts.find(t => t.atual); return `<button class="tc-p" data-ac="passa" data-id="${id}" aria-label="${p ? 'Voltar para o turno de agora' : 'Ver todos os turnos de hoje'}">${p ? `${a ? letra(a.id) : ''}<span>Agora</span>` : `<span>${ts.length} turnos</span>`}${ic('seta')}</button>`; };
+  const passador = (id, p, ts) => { const a = ts.find(t => t.atual); return `<button class="tc-p" data-ac="passa" data-id="${id}" aria-label="${p ? 'Voltar para o turno de agora' : 'Ver todos os turnos de hoje'}">${p ? `${a ? letra(a.id) : ''}<span>Agora</span>` : `<span>${new Set(ts.map(t => t.id)).size} turnos</span>`}${ic('seta')}</button>`; };
   const alto = (q, c, ts) => (c.so ? '' : `<div class="tc"><span class="tc-a">${letra(c.id)}<b>${c.nome}</b>${selo(q)}</span>${ts.length > 1 ? passador(q.id, 0, ts) : ''}</div>`);
   const TEMPOS = [['roda', 'rodando'], ['pausa', 'em pausa'], ['almoco', 'em almoço'], ['manutencao', 'manutenção'], ['vazia', 'sem operador']], tempo = m => (m < 30000 ? '0' : dur(m));
-  /* a barra é o tempo da injetora naquele turno, do começo dele até agora ou até o fim: cada pedaço tem a cor de como ela estava, e embaixo vai a soma de cada um. O risco no meio é
-     o tempo em que a injetora ficou com o outro turno, que conta no cartão dele */
+  /* a barra é o tempo da pessoa nesta injetora, do começo dela até agora ou até o fim: cada pedaço tem uma cor, e embaixo vai a soma de cada um. O risco no meio é o tempo em que ela
+     encerrou e ainda não tinha começado de novo */
   function pedacos(q, l) {
     const tudo = Math.max(1, l.reduce((n, x) => n + x.f - x.i, 0));
-    return `<span class="vm-b">${l.map((x, n) => `${n && x.i - l[n - 1].f > MIN ? `<i class="k-outro" data-dica="Com o outro turno|${hm(l[n - 1].f)} às ${hm(x.i)}, ${dur(x.i - l[n - 1].f)}"></i>` : ''}<i class="k-${x.k}" style="flex:${((x.f - x.i) / tudo * 1000).toFixed(1)}" data-dica="${TEMPOS.find(y => y[0] === x.k)[1].replace(/^./, c => c.toUpperCase())}|${hm(x.i)} às ${x.f >= q.t ? 'agora' : hm(x.f)}, ${dur(x.f - x.i)}"></i>`).join('')}</span>`;
+    return `<span class="vm-b">${l.map((x, n) => `${n && x.i - l[n - 1].f > MIN ? `<i class="k-outro" data-dica="Fora desta injetora|${hm(l[n - 1].f)} às ${hm(x.i)}, ${dur(x.i - l[n - 1].f)}"></i>` : ''}<i class="k-${x.k}" style="flex:${((x.f - x.i) / tudo * 1000).toFixed(1)}" data-dica="${TEMPOS.find(y => y[0] === x.k)[1].replace(/^./, c => c.toUpperCase())}|${hm(x.i)} às ${x.f >= q.t ? 'agora' : hm(x.f)}, ${dur(x.f - x.i)}"></i>`).join('')}</span>`;
   }
   function barra(q, c) { const s = R.somaEstados(c.l); return `${pedacos(q, c.l)}<span class="vm-l">${TEMPOS.map(([k, n]) => `<span class="k-${k}${s[k] < 30000 ? ' zero' : ''}"><b>${tempo(s[k])}</b><small><i></i>${n}</small></span>`).join('')}</span>`; }
   /* como ela está agora: a cor, o nome do estado e o relógio. É igual no cartão e na janela */
@@ -2351,12 +2386,12 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const nomes = c => [...new Set(c.ps.slice().sort((a, b) => a.trechos[0][0] - b.trechos[0][0]).map(p => K.nomeCurto(p.operador)))].join(', '), registro = (e, p) => R.sessao(e, p.id) || e.historico_turnos.find(h => h.id === p.id) || {};
   /* um turno na lista de todos. No cartão, uma linha com a barra; na janela (m), também o tempo de cada estado e o hora a hora dele */
   function linhaTurno(q, t, m) {
-    const r = refPct(t.t), x = t.ps[0] && registro(q.e, t.ps[0]), num = (v, tx, cl) => `<span class="tv-n ${cl}${v == null ? ' sem' : ''}" aria-label="${tx} ${v == null ? 'sem conta' : v}">${v == null ? '–' : v}</span>`, s = R.somaEstados(t.l);
+    if (t.ps.length) t = Object.assign({}, t, { l: t.l.filter(x => x.k !== 'vazia') }); const r = refPct(t.t), x = t.ps[0] && registro(q.e, t.ps[0]), num = (v, tx, cl) => `<span class="tv-n ${cl}${v == null ? ' sem' : ''}" aria-label="${tx} ${v == null ? 'sem conta' : v}">${v == null ? '–' : v}</span>`, s = R.somaEstados(t.l);
     return `<li class="tv-l${t.atual ? ' agora' : ''}${t.falta ? ' falta' : ''}"${m ? '' : ` data-ac="maquina" data-id="${q.id}" data-pg="1"`}>${letra(t.id)}<span class="tv-q"><b>${t.ps.length ? esc(nomes(t)) : t.nome}</b><small>${t.atual ? selo(q) : ''}<span>${t.ps.length ? esc(x.peca || '') + (m && x.op ? `, OP ${esc(x.op)}` : '') : t.falta ? `começa às ${hm(t.entra)}` : 'ninguém produziu'}</span></small></span>${num(t.pc == null ? null : t.pc + '%', 'desempenho', z(t.pc))}${num(r == null ? null : dec(r) + '%', 'refugo', zRef(r))}${m ? num(t.ps.length ? int(t.t.boas) : null, 'peças boas', 'boas') : ''}${t.falta || !t.l.length ? '' : pedacos(q, t.l)}${m && t.l.length ? `<span class="tv-s">${TEMPOS.filter(([k]) => s[k] >= 30000).map(([k, n]) => `<span class="k-${k}"><i></i>${dur(s[k])} ${n}</span>`).join('')}</span>` : ''}${m && t.ps.length ? `<div class="tv-h">${K.quadradinhos(q, m, null, t, true)}</div>` : ''}</li>`;
   }
   const lista = (q, ts, m) => `<ul class="tv${m ? ' jan' : ''}"><li class="tv-t" aria-hidden="true"><small>desempenho</small><small>refugo</small>${m ? '<small>peças boas</small>' : ''}</li>${ts.map(t => linhaTurno(q, t, m)).join('')}</ul>`;
   function cartao(q, d) {
-    const est = estado(q), ts = turnos(q, d), c = deAgora(q, d, ts), duas = !c.so && ts.length > 1, pg = duas ? pagina(q.id) : 0, quem = q.quem, ult = quem ? null : q.e.historico_turnos.reduce((u, h) => (!u || R.ms(h.finalizado_em) > R.ms(u.finalizado_em) ? h : u), null), r = refPct(c.t), num = (v, tx, cl) => `<span class="vm-n ${v == null ? 'sem' : cl}"><b>${v == null ? '–' : v + '%'}</b><small>${tx}</small></span>`, x = !c.so && c.ps[0] && registro(q.e, c.ps[0]), hs = c.so ? '' : K.horasDoTurno(q, c.id);
+    const est = estado(q), ts = turnos(q, d), c = deAgora(q, d, ts), duas = !c.so && ts.length > 1, pg = duas ? pagina(q.id) : 0, quem = q.quem, ult = quem ? null : q.e.historico_turnos.reduce((u, h) => (!u || R.ms(h.finalizado_em) > R.ms(u.finalizado_em) ? h : u), null), r = refPct(c.t), num = (v, tx, cl) => `<span class="vm-n ${v == null ? 'sem' : cl}"><b>${v == null ? '–' : v + '%'}</b><small>${tx}</small></span>`, x = !c.so && c.ps[0] && registro(q.e, c.ps[0]), hs = c.so ? '' : K.horasDoTurno(q, c);
     const oque = y => `<span class="vm-o"><b>${esc(y.peca)}</b><i>OP ${esc(y.op)}</i></span>`, p = quem ? `${oque(quem)}<span class="vm-q">${letra(quem.turno_id)}<span>${esc(K.nomeCurto(quem.operador))}</span></span>` : x ? `${oque(x)}<span class="vm-q"><span>${esc(nomes(c))}</span></span>` : c.so && ult ? `<b>${esc(ult.peca)}</b><span>última produção ${diaNome(R.ms(ult.finalizado_em), q.t)}, às ${hm(R.ms(ult.finalizado_em))}</span>` : `<span>${c.so ? 'Ninguém produziu nela ainda' : `Ninguém produziu no ${c.nome}`}</span>`, pag = (n, h, cl) => `<div class="bl-c${cl || ''}${n === pg ? '' : ' fora'}"${n === pg ? '' : ' aria-hidden="true"'}>${h}</div>`;
     /* as duas páginas ficam no mesmo lugar, uma escondida: assim o cartão tem sempre a mesma altura, e nada na tela pula quando ele passa */
     return `<article class="vm e-${est}" data-ac="maquina" data-id="${q.id}">${faixa(q, false, `button type="button" data-ac="maquina" data-id="${q.id}"`)}
@@ -3539,19 +3574,36 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     }
   };
 
+  /* ---------- a mesma produção em mais de uma parte ----------
+     Encerrou e começou de novo, ou voltou para a injetora depois: mesma pessoa, no mesmo dia e turno, na mesma injetora e com a mesma peça é uma linha só, com tudo somado. A peça é a mesma
+     pelo nome ou pela ordem, porque o nome pode ter mudado no cadastro. Na planilha cada parte continua na linha dela */
+  const previstas = s => (s.partes || [s]).reduce((n, x) => n + x.esperado * x.cavidades, 0), limpo = v => Ab.semAcento(v).replace(/\s+/g, ''), SOMAM = ['injetadas', 'refugo', 'pecas', 'boas', 'esperado', 'maq', 'mnt', 'pau', 'valeu', 'caixas'];
+  function junta(l) {
+    const r = [], m = new Map(); for (const s of l) {
+      const k = [s.dia, s.turno, s.operador, s.maquina].join('|'), g = m.get(k) || [], ja = g.find(x => x[0].op === s.op || (limpo(x[0].peca) === limpo(s.peca) && limpo(x[0].material) === limpo(s.material))); if (!m.has(k)) m.set(k, g); if (ja) ja.push(s); else { const n = [s]; g.push(n); r.push(n); }
+    }
+    return r.map(p => { if (p.length < 2) return p[0]; const l = p.slice().sort((a, b) => (a.fim || Infinity) - (b.fim || Infinity)), u = l[l.length - 1], x = Object.assign({}, u, { partes: l, viva: l.some(s => s.viva), aberta: l.some(s => s.aberta), parada: (l.find(s => s.parada) || u).parada, pausas: l.flatMap(s => s.pausas) }); for (const c of SOMAM) x[c] = soma(l, s => s[c] || 0); const ab = l.find(s => s.viva) || l.find(s => s.aberta); if (ab) x.fora = ab.fora; return x; });
+  }
+  /* turnos trabalhados, e não produções: quem abriu duas no mesmo turno trabalhou um */
+  const nTurnos = l => new Set(l.map(s => `${s.dia}|${s.turno}`)).size;
   /* ---------- janelas de detalhe ---------- */
   const COL = {
-    dia: { k: 'dia', t: 'Dia', h: s => dm(s.dia), o: s => s.dia * 10 + s.turno }, maq: { k: 'maquina', t: 'Injetora', h: s => esc(curta(s.maquina)), cl: 'f' }, turno: { k: 'turno', t: 'Turno', h: s => letra(s.turno) }, op: { k: 'operador', t: 'Operador', h: s => esc(s.operador), cl: 'f' }, peca: { k: 'peca', t: 'Peça', h: s => esc(s.peca) }, mat: { k: 'material', t: 'Matéria-prima', h: s => esc(s.material) },
-    inj: { k: 'injetadas', t: 'Injetadas', n: 1, h: s => int(s.injetadas) }, prev: { k: 'prev', t: 'Previstas', n: 1, h: s => int(s.esperado * s.cavidades), o: s => s.esperado * s.cavidades, d: 'Peças pela meta, no tempo em que a pessoa ficou na injetora' }, boas: { k: 'boas', t: 'Boas', n: 1, h: s => int(s.boas) }, ref: { k: 'refugo', t: 'Refugo', n: 1, h: s => (s.pecas ? p1(s.refugo / s.pecas * 100) : '–'), o: s => (s.pecas ? s.refugo / s.pecas : null) }, mnt: { k: 'mnt', t: 'Manutenção', n: 1, h: s => (s.mnt ? dur(s.mnt) : '–') }, pau: { k: 'pau', t: 'Pausa', n: 1, h: s => (s.pau >= MIN ? dur(s.pau) : '–'), d: 'Tempo que o operador deixou a máquina em pausa. Conta na meta' }, h: { k: 'valeu', t: 'Na injetora', n: 1, h: s => hs(s.valeu / HORA) },
+    dia: { k: 'dia', t: 'Dia', h: s => dm(s.dia), o: s => s.dia * 10 + s.turno }, maq: { k: 'maquina', t: 'Injetora', h: s => esc(curta(s.maquina)), cl: 'f' }, turno: { k: 'turno', t: 'Turno', h: s => letra(s.turno) }, op: { k: 'operador', t: 'Operador', h: s => esc(s.operador) + (s.partes ? `<small class="ab">em ${s.partes.length} partes</small>` : ''), cl: 'f' }, peca: { k: 'peca', t: 'Peça', h: s => esc(s.peca) }, mat: { k: 'material', t: 'Matéria-prima', h: s => esc(s.material) },
+    inj: { k: 'injetadas', t: 'Injetadas', n: 1, h: s => int(s.injetadas) }, prev: { k: 'prev', t: 'Previstas', n: 1, h: s => int(previstas(s)), o: previstas, d: 'Peças pela meta, no tempo em que a pessoa ficou na injetora' }, boas: { k: 'boas', t: 'Boas', n: 1, h: s => int(s.boas) }, ref: { k: 'refugo', t: 'Refugo', n: 1, h: s => (s.pecas ? p1(s.refugo / s.pecas * 100) : '–'), o: s => (s.pecas ? s.refugo / s.pecas : null) }, mnt: { k: 'mnt', t: 'Manutenção', n: 1, h: s => (s.mnt ? dur(s.mnt) : '–') }, pau: { k: 'pau', t: 'Pausa', n: 1, h: s => (s.pau >= MIN ? dur(s.pau) : '–'), d: 'Tempo que o operador deixou a máquina em pausa. Conta na meta' }, h: { k: 'valeu', t: 'Na injetora', n: 1, h: s => hs(s.valeu / HORA) },
     obs: { k: 'parada', t: 'Parada', h: s => (s.parada ? esc(s.parada) : s.aberta ? '' : 'Não'), cl: 'd' }, des: { k: 'des', t: 'Da meta', n: 1, h: s => marcaDes(pctUm(s)) + (s.aberta ? `<small class="ab">${s.viva ? 'agora' : 'em ' + esc(s.fora)}</small>` : ''), o: s => pctUm(s) }
   };
-  const marcaDes = v => (v == null ? '–' : `<span class="mz"><i class="${cor(v)}"></i>${inteira(v)}%</span>`), linTurno = s => `class="cl" data-ac="ver-turno" data-id="${esc(s.id)}"`;
+  const marcaDes = v => (v == null ? '–' : `<span class="mz"><i class="${cor(v)}"></i>${inteira(v)}%</span>`), linTurno = s => (s.partes ? `class="cl" data-ac="ver-partes" data-id="${esc(s.partes.map(x => x.id).join('|'))}"` : `class="cl" data-ac="ver-turno" data-id="${esc(s.id)}"`);
   const fecha = '<button class="bt grande" data-ac="fecha">Fechar</button>', numsDe = x => nums([nu('Da meta', p0(des(x)), '', '', { cl: zona(des(x), metas().des) }), nu('Peças boas', int(x.boas), '', `${int(x.inj)} injetadas`), nu('Refugo', p1(ref(x)), '', plural(x.ref, 'peça', 'peças'), { cl: zona(ref(x), metas().ref, true) }), nu('Manutenção', x.mnt ? dur(x.mnt) : '0', '', ''), nu('Em pausa', x.pau >= MIN ? dur(x.pau) : '0', '', '')]);
   const somaDe = l => { const x = zero(); for (const s of l) poe(x, s, true); return x; };
-  JAN.ddia = m => { const l = todas().filter(s => s.dia === m.dia && (m.solto || passa(s)) && (!m.maq || s.maquina === m.maq)), d = new Date(m.dia); return janela((m.maq ? curta(m.maq) + ', ' : '') + d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).replace(/^./, c => (m.maq ? c : c.toUpperCase())), `${l.length ? numsDe(somaDe(l)) : ''}${tab('jdia', [COL.maq, COL.turno, COL.op, COL.peca, COL.inj, COL.boas, COL.ref, COL.mnt, COL.des], l, { ord: ['maquina', 1], lin: linTurno, vazio: 'Ninguém produziu nesse dia.' })}${fecha}`, { classe: 'larga gaveta' }); };
+  AC['ver-partes'] = b => abre('partes', { ids: b.dataset.id.split('|') });
+  JAN.partes = m => {
+    const l = todas().filter(s => m.ids.includes(s.id)), s = junta(l)[0]; if (!s) return janela('Turno', '<p class="sub">Este turno não existe mais.</p>'); const inicio = x => (x.h && x.h.trechos && x.h.trechos.length ? x.h.trechos[0][0] : (R.sessao(B.visao(K.adm.idMaq(x.maquina)), x.id) || { trechos: [{ i: x.dia }] }).trechos[0].i);
+    return janela(esc(s.operador), `<p class="sub">${esc((R.turnoPorId(s.turno) || {}).nome || '')}, ${esc(s.maquina)}, ${esc(s.peca)}, ${dm(s.dia)}</p>${numsDe(somaDe(l))}${tab('jpartes', [{ k: 'i', t: 'Horário', h: x => `das ${K.hm(inicio(x))} ${x.fim ? `às ${K.hm(x.fim)}` : 'até agora'}`, o: inicio, cl: 'f' }, COL.inj, COL.prev, COL.boas, COL.ref, COL.mnt, COL.des], l, { ord: ['i', 1], lin: linTurno })}<p class="dica">Clique numa parte para ver o hora a hora dela, corrigir ou imprimir etiqueta.</p>${fecha}`, { classe: 'larga gaveta' });
+  };
+  JAN.ddia = m => { const l = todas().filter(s => s.dia === m.dia && (m.solto || passa(s)) && (!m.maq || s.maquina === m.maq)), d = new Date(m.dia); return janela((m.maq ? curta(m.maq) + ', ' : '') + d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' }).replace(/^./, c => (m.maq ? c : c.toUpperCase())), `${l.length ? numsDe(somaDe(l)) : ''}${tab('jdia', [COL.maq, COL.turno, COL.op, COL.peca, COL.inj, COL.boas, COL.ref, COL.mnt, COL.des], junta(l), { ord: ['maquina', 1], lin: linTurno, vazio: 'Ninguém produziu nesse dia.' })}${fecha}`, { classe: 'larga gaveta' }); };
   JAN.dmaq = m => {
     const r = resumo(), l = r.l.filter(s => s.maquina === m.maq), x = r.maqs.get(m.maq) || zero(), gr = [...grupos(l, s => s.dia)].map(([d, y]) => ({ d, v: taxa(y), dica: `${dsem(d)}|${p0(taxa(y))} da meta` })).filter(p => p.v != null).sort((a, b) => a.d - b.d);
-    return janela(esc(m.maq), `<p class="sub">De ${doFiltro()}${temFiltro() ? ', com os filtros da página' : ''}. Eficiência de <b>${p0(efi(x))}</b>, rodou ${x.rodou ? [...x.rodou.values()].reduce((a, b) => a + b, 0) : 0} de ${plural(x.vagas || 0, 'turno', 'turnos')}.</p>${numsDe(x)}${gr.length > 1 ? grafico(gr, { meta: metas().des, metaTx: `meta ${dec(metas().des)}%`, tetos: TETOS, rotulos: 7, cl: 'baixo' }) : ''}${tab('jmaq', [COL.dia, COL.turno, COL.op, COL.peca, COL.inj, COL.boas, COL.ref, COL.mnt, COL.des], l, { ord: ['dia', -1], lin: linTurno, max: 40, vazio: 'Ela não produziu nesse período.' })}${fecha}`, { classe: 'larga gaveta' });
+    return janela(esc(m.maq), `<p class="sub">De ${doFiltro()}${temFiltro() ? ', com os filtros da página' : ''}. Eficiência de <b>${p0(efi(x))}</b>, rodou ${x.rodou ? [...x.rodou.values()].reduce((a, b) => a + b, 0) : 0} de ${plural(x.vagas || 0, 'turno', 'turnos')}.</p>${numsDe(x)}${gr.length > 1 ? grafico(gr, { meta: metas().des, metaTx: `meta ${dec(metas().des)}%`, tetos: TETOS, rotulos: 7, cl: 'baixo' }) : ''}${tab('jmaq', [COL.dia, COL.turno, COL.op, COL.peca, COL.inj, COL.boas, COL.ref, COL.mnt, COL.des], junta(l), { ord: ['dia', -1], lin: linTurno, max: 40, vazio: 'Ela não produziu nesse período.' })}${fecha}`, { classe: 'larga gaveta' });
   };
   /* de onde sai cada número do Painel */
   JAN.conta = m => {
@@ -3575,7 +3627,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const r = resumo(), T = r.T, M = metas(), TT = turnosCom(r.l).filter(t => r.turnos.has(t.id) && r.turnos.get(t.id).n);
     return pagina('Turnos', `Como cada turno foi, de ${doFiltro()}`, `${nums([nu('Previstas', int(T.prev), '', 'peças pela meta, no tempo de cada um'), nu('Fabricadas', int(T.boas), '', `${p0(div(T.boas, T.prev))} do previsto`), nu('Refugadas', int(T.ref), '', `${p1(ref(T))} do que foi feito`)])}
       ${TT.map(t => { const x = r.turnos.get(t.id), l = r.l.filter(s => s.turno === t.id); return pn(`${letra(t.id)}${t.nome}`, t.fora ? 'turno excluído' : t.horario, '', `<div class="nums q6 solto">${nu('Desempenho', p0(des(x)), '', '', { cl: zona(des(x), M.des), barra: barra(des(x), M.des, zona(des(x), M.des), 120) })}${nu('Eficiência', p0(efi(x)), '', '', { cl: zona(efi(x), M.efi), barra: barra(efi(x), M.efi, zona(efi(x), M.efi)) })}${nu('Refugo', p1(ref(x)), '', '', { cl: zona(ref(x), M.ref, true), barra: barra(ref(x), M.ref, zona(ref(x), M.ref, true), Math.max(10, M.ref * 2)) })}${nu('Operadores', new Set(l.map(s => s.operador)).size, '', '')}${nu('Injetoras', x.maqs.size, `de ${r.injetoras.length}`, '')}${nu('Peças diferentes', new Set(l.map(s => s.peca)).size, '', '')}</div>
-        ${tab('tur' + t.id, [COL.dia, COL.op, COL.maq, COL.peca, COL.mat, COL.inj, COL.prev, COL.boas, COL.ref, COL.obs, COL.des], l, { ord: ['dia', -1], lin: linTurno, max: 12 })}`); }).join('') || '<p class="vazio">Ninguém produziu nesse período com esses filtros.</p>'}`);
+        ${tab('tur' + t.id, [COL.dia, COL.op, COL.maq, COL.peca, COL.mat, COL.inj, COL.prev, COL.boas, COL.ref, COL.obs, COL.des], junta(l), { ord: ['dia', -1], lin: linTurno, max: 12 })}`); }).join('') || '<p class="vazio">Ninguém produziu nesse período com esses filtros.</p>'}`);
   };
 
   /* ---------- Comparativo mensal ---------- */
@@ -3678,9 +3730,9 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   };
   SEC['d-gente'] = () => {
     const r = resumo(), M = metas(), TT = turnosCom(r.l), melhores = op => [...grupos(todas().filter(s => s.operador === op && s.valeu >= 30 * MIN), s => s.peca)].map(([p, l]) => ({ p, v: taxa(l), n: l.length })).filter(x => x.v != null).sort((a, b) => b.v - a.v).slice(0, 3), MINIMO = 3;
-    return pagina('Operadores', `Melhores de cada turno, de ${doFiltro()}`, `<div class="gd g3">${TT.map(t => { const l = [...grupos(r.l.filter(s => s.turno === t.id), s => s.operador)].map(([n, x]) => ({ n, v: taxa(x), q: x.length, ref: refPct(x) })), bons = l.filter(x => x.q >= MINIMO && x.v != null).sort((a, b) => b.v - a.v).slice(0, 10), poucos = l.length - l.filter(x => x.q >= MINIMO).length; return pn(`${letra(t.id)}${t.nome}`, poucos ? `${plural(poucos, 'pessoa', 'pessoas')} com menos de ${MINIMO} turnos fora da lista` : '', '', bons.length ? `<ol class="op">${bons.map((x, i) => `<li><button data-ac="d-quem" data-id="${esc(x.n)}"><em>${i + 1}</em><span><b>${esc(x.n)}</b><small>${plural(x.q, 'turno', 'turnos')}, ${p1(x.ref)} de refugo</small><small class="op-p">${melhores(x.n).map(p => `<i>${esc(p.p)} ${p0(p.v)}</i>`).join('')}</small></span><strong class="c-${zona(x.v, M.des)}">${p0(x.v)}</strong></button></li>`).join('')}</ol>` : `<p class="vazio">Ninguém com ${MINIMO} turnos ou mais.</p>`); }).join('') || '<p class="vazio">Ninguém produziu nesse período com esses filtros.</p>'}</div>${como(`Só entra quem tem pelo menos ${MINIMO} turnos no período, para um dia bom não virar o melhor do mês. As três peças de cada um são aquelas em que ele rende mais, olhando tudo que já veio da planilha.`)}`);
+    return pagina('Operadores', `Melhores de cada turno, de ${doFiltro()}`, `<div class="gd g3">${TT.map(t => { const l = [...grupos(r.l.filter(s => s.turno === t.id), s => s.operador)].map(([n, x]) => ({ n, v: taxa(x), q: nTurnos(x), ref: refPct(x) })), bons = l.filter(x => x.q >= MINIMO && x.v != null).sort((a, b) => b.v - a.v).slice(0, 10), poucos = l.length - l.filter(x => x.q >= MINIMO).length; return pn(`${letra(t.id)}${t.nome}`, poucos ? `${plural(poucos, 'pessoa', 'pessoas')} com menos de ${MINIMO} turnos fora da lista` : '', '', bons.length ? `<ol class="op">${bons.map((x, i) => `<li><button data-ac="d-quem" data-id="${esc(x.n)}"><em>${i + 1}</em><span><b>${esc(x.n)}</b><small>${plural(x.q, 'turno', 'turnos')}, ${p1(x.ref)} de refugo</small><small class="op-p">${melhores(x.n).map(p => `<i>${esc(p.p)} ${p0(p.v)}</i>`).join('')}</small></span><strong class="c-${zona(x.v, M.des)}">${p0(x.v)}</strong></button></li>`).join('')}</ol>` : `<p class="vazio">Ninguém com ${MINIMO} turnos ou mais.</p>`); }).join('') || '<p class="vazio">Ninguém produziu nesse período com esses filtros.</p>'}</div>${como(`Só entra quem tem pelo menos ${MINIMO} turnos no período, para um dia bom não virar o melhor do mês. As três peças de cada um são aquelas em que ele rende mais, olhando tudo que já veio da planilha.`)}`);
   };
-  JAN.dquem = m => { const l = resumo().l.filter(s => s.operador === m.op), x = somaDe(l), gr = [...grupos(l, s => s.dia)].map(([d, y]) => ({ d, v: taxa(y), dica: `${dsem(d)}|${p0(taxa(y))} da meta` })).filter(p => p.v != null).sort((a, b) => a.d - b.d); return janela(esc(m.op), `<p class="sub">${plural(l.length, 'turno', 'turnos')}, de ${doFiltro()}.</p>${numsDe(x)}${gr.length > 1 ? grafico(gr, { meta: metas().des, metaTx: `meta ${dec(metas().des)}%`, tetos: TETOS, rotulos: 7, cl: 'baixo' }) : ''}${tab('jquem', [COL.dia, COL.turno, COL.maq, COL.peca, COL.inj, COL.boas, COL.ref, COL.mnt, COL.des], l, { ord: ['dia', -1], lin: linTurno, max: 40 })}${fecha}`, { classe: 'larga gaveta' }); };
+  JAN.dquem = m => { const l = resumo().l.filter(s => s.operador === m.op), x = somaDe(l), gr = [...grupos(l, s => s.dia)].map(([d, y]) => ({ d, v: taxa(y), dica: `${dsem(d)}|${p0(taxa(y))} da meta` })).filter(p => p.v != null).sort((a, b) => a.d - b.d); return janela(esc(m.op), `<p class="sub">${plural(nTurnos(l), 'turno', 'turnos')}, de ${doFiltro()}.</p>${numsDe(x)}${gr.length > 1 ? grafico(gr, { meta: metas().des, metaTx: `meta ${dec(metas().des)}%`, tetos: TETOS, rotulos: 7, cl: 'baixo' }) : ''}${tab('jquem', [COL.dia, COL.turno, COL.maq, COL.peca, COL.inj, COL.boas, COL.ref, COL.mnt, COL.des], junta(l), { ord: ['dia', -1], lin: linTurno, max: 40 })}${fecha}`, { classe: 'larga gaveta' }); };
   AC['d-quem'] = b => abre('dquem', { op: b.dataset.id });
 
   /* ---------- Refugo ---------- */

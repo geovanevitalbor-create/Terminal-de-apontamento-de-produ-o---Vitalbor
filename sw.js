@@ -1,9 +1,9 @@
 /* Guarda o app inteiro no aparelho. A lista abaixo é feita na montagem: se um arquivo não vier igual ao da lista (faltou subir, ou o GitHub ainda
    está entregando o antigo), a versão nova não entra e o tablet continua com a que tem. Só mexe no que é do terminal. */
-const VERSAO = '2026-12-28 20:42', ARQUIVOS = {
-  "app.js": "f79226a0e55aaa45",
+const VERSAO = '2026-12-28 22:29', ARQUIVOS = {
+  "app.js": "af3fa6629c18071a",
   "archivo.woff2": "e3a28eade21a900c",
-  "estilo.css": "bde7e4e6bd86e0e4",
+  "estilo.css": "5acb02ddfe3e62e2",
   "icone-180.png": "88506f8e1ab03e4f",
   "icone-192.png": "59b820bb5fc5510b",
   "icone-512.png": "8f29c3e2c4e95a66",
@@ -25,6 +25,20 @@ async function baixa() {
 self.addEventListener('install', ev => ev.waitUntil(baixa().then(() => { if (!self.registration.active) return self.skipWaiting(); }, async e => { await caches.delete(NOME); if (e.message) for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage({ falha: e.message }); throw e; })));
 self.addEventListener('activate', ev => ev.waitUntil((async () => { for (const k of await caches.keys()) if (k.startsWith(PREFIXO) && k !== NOME) await caches.delete(k); await self.clients.claim(); })()));
 self.addEventListener('message', ev => { if (ev.data === 'assume') self.skipWaiting(); });
+/* ---------- o aviso no celular do responsável ----------
+   Chega com a tela apagada e o app fechado. Todo aviso tem de aparecer: se o texto não vier, entra um geral, porque aviso mudo faz o celular cancelar a inscrição.
+   Do que chegou só se usa o texto; o endereço que abre é sempre o deste app */
+self.addEventListener('push', ev => {
+  let n = {}; try { const j = ev.data.json(); n = j.notification || j; } catch (e) { /* veio sem texto */ } const tx = (v, p, m) => (typeof v === 'string' && v.trim() ? v.slice(0, m) : p);
+  ev.waitUntil(self.registration.showNotification(tx(n.title, 'Chamado na produção', 120), { body: tx(n.body, 'Abra o app para ver qual injetora chamou.', 300), tag: tx(n.tag, 'geral', 80), renotify: true, icon: 'icone-192.png', badge: 'icone-selo.png', lang: 'pt-BR', vibrate: [250, 120, 250], timestamp: Date.now() }));
+});
+self.addEventListener('notificationclick', ev => {
+  ev.notification.close();
+  ev.waitUntil((async () => {
+    const raiz = self.registration.scope, abertas = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter(c => c.url.startsWith(raiz));
+    for (const c of abertas) { c.postMessage({ abre: 'responsavel' }); try { await c.focus(); return; } catch (e) { /* esta não deixou: abre outra */ } } await self.clients.openWindow(raiz + '#responsavel');
+  })());
+});
 self.addEventListener('fetch', ev => {
   const u = new URL(ev.request.url), raiz = new URL(self.registration.scope); if (ev.request.method !== 'GET' || u.origin !== raiz.origin || !u.pathname.startsWith(raiz.pathname)) return;
   const f = u.pathname.slice(raiz.pathname.length) || 'index.html'; if (f === 'sw.js' || !(f in ARQUIVOS)) return;

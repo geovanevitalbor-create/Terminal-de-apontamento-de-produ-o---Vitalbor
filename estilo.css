@@ -185,6 +185,33 @@ html,body{overscroll-behavior:none}button,.fx,.tela{-webkit-user-select:none;use
 /* etiquetas para imprimir de novo */
 button.num{display:block;padding:0}button.num small{display:flex;align-items:center;gap:.35rem;color:var(--tx)}button.num small .ic{width:1.15em;height:1.15em}.modo-etq{align-self:stretch;min-height:3.6rem;background:var(--card);flex:none}.lista.curta.etqs{max-height:min(26rem,52vh)}.etqs .op-num{min-width:3.4rem;text-align:center}
 
+/* ===================== fluxo.css ===================== */
+/* desfazer: fica na linha do aviso, do lado direito, enquanto dá tempo */
+.av-l{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .7rem;flex:none}.av-l .aviso{flex:1 1 17rem;min-width:0}
+.desf{display:inline-flex;align-items:center;gap:.5rem;min-height:2.7rem;margin-left:auto;padding:.3rem 1rem .3rem .8rem;border-radius:var(--rp);border:1.5px solid var(--linha2);color:var(--tx2);font-size:.95rem;max-width:100%}.desf .ic{width:1.3rem;height:1.3rem;color:var(--laranja);flex:none}.desf b{color:var(--tx);font-weight:650}.desf span{min-width:0}
+.bt.desf-p{background:none;color:var(--tx2);font-weight:600;min-height:3rem;box-shadow:inset 0 0 0 1.5px var(--linha2)}.bt.desf-p .ic{color:var(--laranja)}.retoma.volta-enc>.ic:first-child{color:var(--laranja);width:1.6rem;height:1.6rem;flex:none}
+.prod.parou .av-l{order:-2}
+/* na tela de entrada, os dois caminhos de quem não vai começar agora */
+.modo-mais{display:grid;grid-template-columns:1fr 1fr;gap:.7rem;flex:none}.modo-mais .bt{min-height:3.6rem;background:var(--card);line-height:1.15}@media (max-width:480px){.modo-mais{grid-template-columns:1fr}.modo-mais .bt{min-height:3rem}}
+/* o que vai mudar: três caminhos lado a lado, o de sempre já marcado */
+.tr-abas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}.tr-a{display:grid;justify-items:center;align-content:center;gap:.35rem;min-height:5.2rem;padding:.6rem .5rem;border-radius:var(--rp);background:var(--card);border:2px solid var(--linha);text-align:center;font-weight:600;font-size:.95rem;line-height:1.15}.tr-a .ic{width:1.6rem;height:1.6rem;color:var(--tx2)}.tr-a.sel{border-color:var(--turno,var(--laranja))}.tr-a.sel .ic{color:var(--turno,var(--laranja))}.tr-a span{min-width:0;overflow-wrap:anywhere}
+.nota.ir{background:color-mix(in srgb,var(--turno,var(--laranja)) 20%,var(--card));font-size:1.02rem;text-align:left}.nota.ir .ic{color:var(--turno,var(--laranja))}.nota.ir b{display:block}
+/* lançar o que faltou */
+.dia-livre{position:relative;display:grid;align-content:center}.dia-livre input{background:none;border:0;outline:0;color:inherit;font:inherit;font-size:.85rem;font-weight:500;color-scheme:dark;min-width:0}.dia-livre.sel input{color-scheme:light}.lx-h{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr))}.campos.lx-h .campo:nth-child(n){grid-column:auto}.lanc .conf-quem span span{display:block}.lanc textarea{width:100%}
+@media (min-width:1000px){.av-l{grid-area:av}}
+.escolhas.vai{display:grid;grid-template-columns:1fr 1fr}.escolhas.vai .escolha{display:flex;align-items:center;justify-content:center;gap:.6rem;min-height:3.8rem;font-size:1.1rem}
+
+.fica-i{width:2.6rem;height:2.6rem;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--card2,rgba(255,255,255,.08));color:var(--laranja)}.fica-i .ic{width:1.5rem;height:1.5rem}.lista.fica{flex:none;overflow:visible}
+.ex-l{grid-template-columns:1fr 1fr}.ex-l:has(.ex-x){grid-template-columns:1fr 1fr auto}.campos.ex-l .campo:nth-child(n){grid-column:auto}.ex-x{width:3rem;display:grid;place-items:center;color:var(--tx3)}.ex-x .ic{width:1.4rem;height:1.4rem}
+/* borracha: quanto tem agora, e embaixo o que dá para fazer */
+.bor-a{display:grid;justify-items:center;gap:.15rem;padding:.9rem 1rem 1rem;border-radius:var(--rp);background:var(--card);text-align:center;--cb:var(--turno,var(--laranja))}.bor-a b{font-size:2.5rem;line-height:1;font-weight:700;color:var(--cb)}.bor-a span{font-size:1.02rem}.bor-a small{color:var(--tx2);font-size:.92rem}.bor-a.vazia{--cb:var(--baixo)}
+.lista.fica .item[disabled]{opacity:.45}.lista.fica.rol{flex:1 1 auto;overflow:auto;min-height:0}.conta-b dl.soma{margin:.6rem 0}
+.escolhas.vai.tres{grid-template-columns:repeat(3,minmax(0,1fr))}
+/* oito botões: duas fileiras de quatro */
+.acoes.oito .acao{grid-column:span 3}.a-certo{--ca:var(--laranja)}
+@media (max-width:480px){.acoes.oito .acao:nth-child(n){grid-column:auto}}
+@media (max-width:480px){.escolhas.vai.tres .escolha{flex-direction:column;gap:.25rem;padding:.55rem .3rem;font-size:1rem;line-height:1.1;text-align:center}}
+
 /* ===================== visual1.css ===================== */
 /* Visual 1 · Anel. O dia da injetora desenhado como o que a fábrica faz: um anel. Cada hora é um gomo. */
 [data-visual="1"]{
@@ -337,10 +364,11 @@ button.pes{text-align:left}button.pes .it-tx{flex:1}button.pes>.ic{color:var(--t
 .lc label{display:flex;align-items:center;gap:.5rem;color:var(--tx2);font-size:.85rem}.lc input{width:5.2rem;min-height:2.6rem;padding:.2rem .7rem;border-radius:10px;border:1.5px solid var(--linha2);background:var(--card);color:var(--tx);font:inherit;font-size:max(16px,1rem);font-weight:650;text-align:right;color-scheme:dark}.lc.hr input{width:7rem}
 .lc-x{display:grid;place-items:center;width:2.75rem;height:2.75rem;border-radius:10px;color:var(--tx2)}.lc-x .ic{width:1.15rem;height:1.15rem}.lc-x:hover{background:var(--card);color:var(--tx)}.lc.fora .lc-t{text-decoration:line-through;opacity:.55}.lc.fora label{opacity:.35}.lc.fora .lc-x{color:var(--tx)}
 .par.co-pe{grid-template-columns:auto 1fr 1fr}.te-pe .erro{margin:0}
+.lc.c1{grid-template-columns:minmax(0,1fr) auto 2.75rem}.lc.c3{grid-template-columns:minmax(0,1fr) auto auto auto 2.75rem}.lc.c4{grid-template-columns:repeat(4,auto) 2.75rem;justify-content:end}.lc.c4 .lc-t{grid-column:1/-1;padding-top:.3rem}.lc label span{white-space:nowrap}.lc input.lote{width:9rem;text-align:left}.lc.c1 label:last-of-type:nth-last-child(1){margin-right:2.75rem}
 /* a lista do que mudou */
 .mx{display:grid;gap:.55rem;align-content:start}.mx>h2,.mx>.dica{margin:0}.mx>.bt{justify-self:start}.mxs{display:grid;gap:.35rem;max-height:min(40vh,24rem);overflow:auto}
 .mx-l{display:flex;align-items:center;gap:.8rem;padding:.55rem .8rem;border-radius:var(--rp);background:var(--card2)}.mx-l>i{display:grid;place-items:center;color:var(--tx2)}.mx-l>i .ic{width:1.1rem;height:1.1rem}.mx-l .it-tx{flex:1;min-width:0}.mx-l .it-tx b{font-weight:600;overflow-wrap:anywhere}.mx-l .bt{flex:none}.mx-bt{display:grid;gap:.6rem}.mx-bt .bt{justify-content:center;text-align:center;height:auto;min-height:3.2rem;padding-block:.6rem;white-space:normal}
-@media (max-width:640px){.form.co-f{grid-template-columns:1fr}.lc{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 2.75rem;gap:.35rem .7rem;padding-bottom:.6rem;align-items:end}.lc-t{grid-column:1/-1;padding-top:.3rem}.lc label{display:grid;gap:.15rem}.lc input,.lc.hr input{width:100%}.par.co-pe [data-ac=corr-apaga] span{display:none}.par.co-pe{grid-template-columns:auto minmax(0,1fr) minmax(0,1fr)}.par.co-pe .bt{min-height:3.2rem;padding-inline:.9rem}.mx-l{flex-wrap:wrap}}
+@media (max-width:640px){.form.co-f{grid-template-columns:1fr}.lc:nth-child(n){grid-template-columns:minmax(0,1fr) minmax(0,1fr) 2.75rem;gap:.35rem .7rem;padding-bottom:.6rem;align-items:end;justify-content:stretch}.lc.c3 label:last-of-type{grid-column:1/3}.lc input.lote{width:100%}.lc-t{grid-column:1/-1;padding-top:.3rem}.lc label{display:grid;gap:.15rem}.lc input,.lc.hr input{width:100%}.par.co-pe [data-ac=corr-apaga] span{display:none}.par.co-pe{grid-template-columns:auto minmax(0,1fr) minmax(0,1fr)}.par.co-pe .bt{min-height:3.2rem;padding-inline:.9rem}.mx-l{flex-wrap:wrap}}
 /* Salvar sempre à vista, por mais comprida que seja a lista */
 .te-pe .par.co-pe{margin:0}
 
@@ -593,7 +621,11 @@ html[data-pc][data-tela=admin] .mts.idl{max-width:none;gap:18px}html[data-pc][da
 .v-res{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem 2rem;flex:none}.v-res .filtros{min-width:0}.v-fab{color:var(--tx2);font-size:1.05rem;white-space:nowrap}.v-fab b{margin:0 .15em;color:var(--tx);font-size:1.7rem;font-weight:700;font-variant-numeric:tabular-nums;vertical-align:-.06em}
 /* no alto: título e relógio numa linha, os filtros e a fábrica na de baixo. Só quando a tela é larga para tudo, já contando com o filtro que só aparece às vezes, vai tudo numa linha */
 .vivo .cab{container-type:inline-size;flex-wrap:wrap}.vivo .cab .cab-tx{flex:none}.vivo .cab .vivo-hora{margin-left:auto}.vivo .cab .v-res{order:3;flex:1 1 100%}
-@container (min-width:88rem){.vivo .cab .v-res{order:0;flex:1 1 0;flex-wrap:nowrap;min-width:0;margin-left:1.2rem;gap:.6rem 1.2rem}.vivo .cab .vivo-hora{margin-left:1.2rem}}
+/* na tela da fábrica a troca dos cartões fica ao lado do relógio, para não tirar uma linha dos cartões */
+.v-topo{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem 1.6rem;flex:none}.v-topo .v-res{flex:1 1 34rem}.vivo .cab .v-topo{display:contents}.vivo .cab .v-gira{order:1;margin-left:auto}.vivo .cab .vivo-hora{order:2;margin-left:1.2rem}
+/* tudo numa linha só. Enquanto é apertado, o nome sai e o botão fica só com o desenho */
+@container (min-width:88rem){.vivo .cab .v-res{order:0;flex:1 1 0;flex-wrap:nowrap;min-width:0;margin-left:1.2rem;gap:.6rem 1rem}.vivo .cab .v-gira{margin-left:1rem}}
+@container (min-width:88rem) and (max-width:112rem){.v-gira>span,.v-gira .bt span{display:none}.v-gira .bt{padding:.3rem .7rem}}
 .vq{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(max-content,1fr);gap:.95rem;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--linha2) transparent}
 :is(.vm,.vj-t){--est:var(--card2);--estx:var(--tx);--estz:var(--tx2)}.vm{container-type:inline-size;display:flex;flex-direction:column;cursor:pointer;min-width:0;border-radius:var(--r);background:var(--card);overflow:hidden;line-height:1.2;text-align:left}
 :is(.vm,.vj-t).e-roda{--est:#1B7F4B;--estx:#fff;--estz:#DDF6E8}:is(.vm,.vj-t).e-pausa{--est:#F6A821;--estx:#241600;--estz:#4A3200}:is(.vm,.vj-t).e-almoco{--est:#2B5FD0;--estx:#fff;--estz:#DCE7FF}:is(.vm,.vj-t).e-manutencao{--est:#C02F38;--estx:#fff;--estz:#FFE0E1}:is(.vm,.vj-t).e-fim{--estx:var(--medio)}:is(.vm,.vj-t).e-vazia{--estx:var(--tx2)}
@@ -636,6 +668,10 @@ html[data-pc][data-tela=admin] .mts.idl{max-width:none;gap:18px}html[data-pc][da
 @container (max-width:26rem){.vm-l small i{display:none}.vm-t{padding-block:.55rem}}
 /* dentro do Admin quem rola é a página */
 .adm .vq{flex:none;overflow:visible;grid-template-columns:repeat(auto-fill,minmax(min(100%,28rem),1fr));grid-auto-rows:auto}html[data-pc] .adm .vq{grid-template-columns:repeat(auto-fill,minmax(min(100%,33rem),1fr))}.adm .v-fab b{font-size:1.5rem}
+
+/* como os cartões trocam: na mão ou sozinhos */
+.v-gira{display:flex;align-items:center;gap:.5rem;flex:none;color:var(--tx2);font-size:.92rem}.v-gira .seg{display:flex;flex:none;width:auto;min-height:0;padding:.15rem;gap:.15rem}.v-gira .seg{background:var(--card);border-radius:var(--rp)}.v-gira .seg button{min-height:2.1rem;padding:.2rem .8rem;font-size:.92rem;flex:none;background:none;color:var(--tx2)}.v-gira .seg .sel{background:var(--card2);color:var(--tx);box-shadow:inset 0 0 0 1.5px var(--linha2)}.v-gira .bt{min-height:2.5rem;padding:.3rem 1rem;font-size:.92rem;white-space:nowrap}.v-gira .bt .ic{width:1.15rem;height:1.15rem}
+@media (max-width:480px){.v-gira>span{display:none}.v-gira{flex-wrap:wrap}}
 
 /* ===================== conta.css ===================== */
 /* ===== entrar como responsável e a conta dele ===== */
